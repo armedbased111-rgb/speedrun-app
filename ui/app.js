@@ -1,10 +1,11 @@
 const $ = id => document.getElementById(id);
-const st = { page: 'all', id: null, tab: 'runs', lib: null, editing: false };
+/** detail : la tuile ouverte · cat : catégorie choisie · from : tuile d'où l'on revient (pour l'animation) */
+const st = { page: 'all', id: null, detail: null, cat: null, from: null, lib: null, game: null, editing: false, focus: false };
 const LABELS = { split: 'Départ / split / réussi', death: 'Mort', undo: 'Annuler le dernier', skip: 'Sauter le split',
   pause: 'Pause', reset: 'Remettre à zéro', overlay: 'Overlay minimal / complet' };
 
 const night = () => !!localStorage.night;
-const theme = () => setTheme(night());
+const theme = () => setNight(night());
 theme();
 
 let toastTimer;
@@ -27,12 +28,36 @@ function sure(label, fn) {
   return b;
 }
 const table = (heads, rows, empty) => rows.length
-  ? h('table', {}, h('thead', {}, h('tr', {}, heads.map(x => h('th', {}, x)))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c ?? '–'))))))
+  ? h('div.card', {}, h('table', {}, h('thead', {}, h('tr', {}, heads.map(x => h('th', {}, x)))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c ?? '–')))))))
   : h('p.empty', {}, empty);
 const field = (label, input) => h('label.field', {}, h('span', {}, label), input);
 const icon = g => g.icon ? h('img', { src: g.icon, alt: '' }) : h('i.noicon', {}, g.name[0]);
+const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
+const remove = (kind, id) => sure('Retirer', async () => { await call('archive', { kind, id, archived: true }); refresh(); });
 
-function go(page, id = null, tab = 'runs') { Object.assign(st, { page, id, tab, editing: false }); refresh(); }
+// ---------- Navigation ----------
+function go(page, id = null) {
+  Object.assign(st, { page, id, detail: null, from: null, editing: false });
+  if (page !== 'game') st.focus = false;
+  refresh();
+}
+/** La tuile cliquée grandit jusqu'à devenir la vue détaillée, et inversement. */
+function morph(change) {
+  const run = async () => { change(); st.editing = false; await refresh(); };
+  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return run();
+  document.startViewTransition(run);
+}
+function open(key, tile) {
+  document.querySelectorAll('.tile').forEach(t => t.style.viewTransitionName = '');
+  if (tile) tile.style.viewTransitionName = 'tile';
+  morph(() => { st.detail = key; st.from = null; });
+}
+const back = () => morph(() => { st.from = st.detail; st.detail = null; });
+const setFocus = on => morph(() => { st.focus = on; });
+addEventListener('keydown', ev => {
+  if (ev.key !== 'Escape' || st.editing || st.page !== 'game') return;
+  if (st.focus) setFocus(false); else if (st.detail) back();
+});
 
 let turn = 0;
 async function refresh() {
@@ -40,13 +65,21 @@ async function refresh() {
   const lib = await call('library');
   if (!lib || mine !== turn) return;
   st.lib = lib;
+  let v;
+  if (st.page === 'game') {
+    const g = await call('game', { id: st.id });
+    if (!g || mine !== turn) return;
+    st.game = g;
+    v = st.detail ? detailView(g) : mosaic(g);
+  } else v = st.page === 'add' ? addView() : st.page === 'settings' ? settingsView() : await allView();
+  if (!v || mine !== turn) return;
   side();
-  const v = st.page === 'game' ? await gameView() : st.page === 'add' ? addView() : st.page === 'settings' ? settingsView() : await allView();
-  if (v && mine === turn) $('view').replaceChildren(...[v].flat(Infinity).filter(Boolean));
+  $('view').replaceChildren(...[v].flat(Infinity).filter(Boolean));
+  focusView();
 }
 
 function side() {
-  const item = (on, fn, ...k) => h('button.item' + (on ? '.on.aim' : ''), { onclick: fn }, ...k);
+  const item = (on, fn, ...k) => h('button.item' + (on ? '.on' : ''), { onclick: fn }, ...k);
   $('side').replaceChildren(
     item(st.page === 'all', () => go('all'), 'Tous les jeux'),
     h('div.games', {}, st.lib.games.map(g => item(st.page === 'game' && st.id === g.id, () => go('game', g.id), icon(g),
@@ -90,38 +123,73 @@ function addView() {
     h('p.hint', {}, 'Avec un dossier, les exe sont triés du plus gros au plus petit : le jeu est presque toujours en haut. Pour un émulateur, choisis son exe et donne le nom du jeu.'), list];
 }
 
-// ---------- Un jeu ----------
-async function gameView() {
-  const g = await call('game', { id: st.id });
-  if (!g) return;
-  const tab = (id, label) => h('button' + (st.tab === id ? '.on.aim' : ''), { onclick: () => { st.tab = id; st.editing = false; refresh(); } }, label);
-  const body = { runs: runsTab, train: trainTab, days: g => dayTable(g.days, false), notes: notesTab }[st.tab](g);
-  return [h('header', {}, icon(g), h('div', {}, h('h1', {}, g.name), h('p', {}, `Temps de jeu : ${dur(g.seconds)}`)),
-    btn('Lancer le jeu', () => call('launch_game', { id: g.id }), '.main')),
-    h('nav', {}, tab('runs', 'Runs'), tab('train', 'Entraînement'), tab('days', 'Progression'), tab('notes', 'Notes et options')), body];
+// ---------- Un jeu : la mosaïque ----------
+const category = g => g.categories.find(c => c.id === st.cat) ?? g.categories[0];
+const startRun = c => call('start_run', { category: c.id });
+const viewToggle = () => h('div.toggle', {}, btn('Mosaïque', () => st.focus && setFocus(false), st.focus ? '' : '.on'), btn('Focus', () => st.focus || setFocus(true), st.focus ? '.on' : ''));
+const catPills = g => g.categories.length > 1 && h('div.pills', {}, g.categories.map(c =>
+  btn(c.name, () => { st.cat = c.id; refresh(); }, c === category(g) ? '.on' : '')));
+
+/** Une tuile entière est cliquable ; ses propres boutons restent au-dessus. */
+function tile(key, cls, title, big, sub, extra) {
+  const t = h('div.tile' + cls, {}, h('div.row', {}, h('span', {}, title), extra), big != null && h('div.big', {}, big), sub && h('div.under', {}, sub));
+  t.prepend(h('button.cover', { ariaLabel: `Ouvrir : ${title}`, onclick: () => open(key, t) }));
+  if (st.from === key) t.style.viewTransitionName = 'tile';
+  return t;
 }
 
-function runsTab(g) {
-  const cats = g.categories.map(c => h('section.card', {},
-    h('div.cardhead', {}, h('h2', {}, c.name), h('div.actions', {},
-      btn('Démarrer une session', () => call('start_run', { category: c.id }), '.main'),
-      btn('Modifier', () => editCategory(g, c)), sure('Retirer', async () => { await call('archive', { kind: 'category', id: c.id, archived: true }); refresh(); }))),
-    h('p.record', {}, fmt(c.pb), h('small', {}, 'record')),
-    h('p.stats', {}, `${c.runs} run${c.runs > 1 ? 's' : ''}, ${c.done} terminée${c.done > 1 ? 's' : ''}`,
-      c.splits.every(s => s.best != null) && [' · Meilleurs segments cumulés ', h('b', {}, fmt(c.splits.reduce((a, s) => a + s.best, 0)))]),
-    table(['Split', 'Record', 'Meilleur segment'], c.splits.map(s => [s.name, fmt(s.pb), fmt(s.best)]))));
-  return [
-    g.weak.length > 0 && h('section.card', {}, h('h2', {}, 'À bosser'),
-      h('p.hint', {}, 'Ce que tu perds en moyenne par rapport à ton meilleur segment, sur tes 10 derniers passages.'),
-      table(['Passage', 'Catégorie', 'Perte moyenne', ''], g.weak.map(w => [w.name, w.category, h('b.bad', {}, fmtDelta(w.loss)),
-        btn("S'entraîner", async () => { const id = await call('save_target', { id: null, game: g.id, name: w.name, note: '' }); if (id) { st.tab = 'train'; refresh(); } })]))),
-    !cats.length && h('p.empty', {}, 'Aucune catégorie. Crée la première : any%, tous les boss, un seul boss…'),
-    cats, btn('+ Nouvelle catégorie', () => editCategory(g, null)),
-    g.runs.length > 0 && h('h2', {}, 'Historique'),
-    g.runs.length > 0 && table(['Date', 'Catégorie', 'Temps', 'Morts', 'Arrivée à', ''], g.runs.map(r => [
-      r.at.slice(0, 16), r.category, r.total_ms != null ? h('b' + (r.pb ? '.gold' : ''), {}, fmt(r.total_ms) + (r.pb ? ' record' : '')) : `abandon à ${fmt(r.elapsed_ms, 0)}`,
-      r.deaths, r.last, sure('Supprimer', async () => { await call('delete_run', { id: r.id }); refresh(); })]))];
+function mosaic(g) {
+  const c = category(g), s = live.s?.gameId === g.id && live.s.kind === 'run' && live.s.category === c?.id ? live.s : null;
+  const w = g.weak[0], tr = g.targets.reduce((a, t) => !a || t.tries > a.tries ? t : a, null), last = g.runs[0], today = g.days[0];
+  const cells = s ? s.splits : c?.splits ?? [], cur = s ? s.splits.findIndex(x => !x.done) : -1;
+  return [h('header', {}, icon(g), h('h1', {}, g.name), h('div.actions', {}, viewToggle(), btn('Lancer le jeu', () => call('launch_game', { id: g.id })))),
+    catPills(g),
+    h('div.mosaic', {},
+      c ? tile('record', '.hero', `Record ${c.name}`, fmt(c.pb), `${plural(c.runs, 'run')}, ${plural(c.done, 'terminée')}`,
+          live.s ? null : btn('Démarrer', () => startRun(c), '.white'))
+        : h('div.tile.hero', {}, h('div.row', {}, h('span', {}, 'Première étape')), h('div.big.words', {}, 'Crée ta première catégorie'),
+          h('div', {}, btn('Nouvelle catégorie', () => editCategory(g, null), '.white'))),
+      tile('weak', '.ink', 'À bosser', w ? fmtDelta(w.loss) : '–', w ? w.name : 'Après deux runs, ton point faible apparaît ici'),
+      tile('train', '', tr ? `Réussite sur ${tr.name}` : 'Entraînement', tr ? pct(tr.wins, tr.tries) : '–', tr ? `${tr.wins} sur ${plural(tr.tries, 'essai')}` : 'Ajoute un boss ou un passage'),
+      cells.length > 0 && tile('record', '.wide', s ? s.status === 'finished' ? 'Run terminée' : 'Run en cours' : 'Splits', null,
+        h('div.cells', {}, cells.map((x, i) => h('div' + (i === cur ? '.now' : ''), {}, h('small', { title: x.name }, x.name),
+          s && x.done ? h('b.' + (x.delta == null ? 'none' : x.delta <= 0 ? 'good' : 'bad'), {}, x.delta == null ? fmt(x.time, 0) : fmtDelta(x.delta)) : h('b', {}, fmt(x.pb, 0))))),
+        s && h('b', { 'data-t': '' })),
+      tile('history', '', 'Dernière run', last ? last.total_ms != null ? fmt(last.total_ms, 0) : 'Abandon' : '–', last ? `${last.category}, ${plural(last.deaths, 'mort')}` : 'Aucune run pour le moment'),
+      tile('days', '', 'Temps de jeu', dur(g.seconds), today ? `Dernier jour : ${dur(today.seconds)}` : 'Compté dès que le jeu tourne'),
+      tile('notes', '', 'Notes', null, h('p', {}, g.notes || 'Routes, stratégies, builds, liens vidéo. Et les options du jeu.')))];
 }
+
+// ---------- Vues détaillées ----------
+const DETAILS = {
+  record: ['Catégories et splits', g => [g.categories.map(c => h('section', {},
+      h('div.cardhead', {}, h('h2', {}, c.name), h('div.actions', {}, btn('Démarrer', () => startRun(c), '.main'), btn('Modifier', () => editCategory(g, c)), remove('category', c.id))),
+      h('p.stats', {}, 'Record ', h('b', {}, fmt(c.pb)), ` · ${plural(c.runs, 'run')}, ${plural(c.done, 'terminée')}`,
+        c.splits.every(s => s.best != null) && [' · Meilleurs segments cumulés ', h('b', {}, fmt(c.splits.reduce((a, s) => a + s.best, 0)))]),
+      table(['Split', 'Record', 'Meilleur segment'], c.splits.map(s => [s.name, fmt(s.pb), fmt(s.best)])))),
+    btn('+ Nouvelle catégorie', () => editCategory(g, null))]],
+  weak: ['À bosser', g => [h('p.hint', {}, 'Ce que tu perds en moyenne par rapport à ton meilleur segment, sur tes 10 derniers passages.'),
+    table(['Passage', 'Catégorie', 'Perte moyenne', 'Meilleur', ''], g.weak.map(w => [w.name, w.category, h('b.bad', {}, fmtDelta(w.loss)), fmt(w.best),
+      btn("S'entraîner", async () => { if (await call('save_target', { id: null, game: g.id, name: w.name, note: '' })) open('train'); })]),
+    'Il faut au moins deux passages sur un split pour mesurer ce que tu y perds.')]],
+  train: ['Entraînement', g => [!g.targets.length && h('p.empty', {}, 'Rien à travailler pour le moment. Ajoute un boss ou un passage.'),
+    g.targets.map(t => h('section.card', {},
+      h('div.cardhead', {}, h('h2', {}, t.name), h('div.actions', {}, btn('Démarrer', () => call('start_training', { target: t.id }), '.main'), btn('Modifier', () => editTarget(g, t)), remove('target', t.id))),
+      h('p.stats', {}, `${plural(t.tries, 'essai')} · Réussite `, h('b', {}, pct(t.wins, t.tries)),
+        t.recent > 0 && [` · Sur les ${t.recent} derniers `, h('b', {}, pct(t.recent_wins, t.recent))], ' · Meilleur temps ', h('b', {}, fmt(t.best))),
+      t.note && h('p.note', {}, t.note))),
+    btn('+ Boss ou passage', () => editTarget(g, null))]],
+  history: ['Historique des runs', g => table(['Date', 'Catégorie', 'Temps', 'Morts', 'Arrivée à', ''], g.runs.map(r => [
+    r.at.slice(0, 16), r.category, r.total_ms != null ? h('b' + (r.pb ? '.gold' : ''), {}, fmt(r.total_ms) + (r.pb ? ' record' : '')) : `abandon à ${fmt(r.elapsed_ms, 0)}`,
+    r.deaths, r.last, sure('Supprimer', async () => { await call('delete_run', { id: r.id }); refresh(); })]), 'Aucune run pour le moment.')],
+  days: ['Progression', g => dayTable(g.days, false)],
+  notes: ['Notes et options', notesView],
+};
+function detailView(g) {
+  const [title, body] = DETAILS[st.detail];
+  return h('div.detail', {}, h('div.cardhead', {}, h('h1', {}, title), btn('← ' + g.name, back)), body(g));
+}
+const endEdit = () => { st.editing = false; refresh(); };
 
 function editCategory(g, c) {
   st.editing = true;
@@ -141,21 +209,10 @@ function editCategory(g, c) {
     h('h2', {}, 'Splits, dans l’ordre'), h('p.hint', {}, 'Entrée ajoute une ligne. Le dernier split arrête le chrono.'), rows,
     h('div.actions', {}, btn('+ Split', () => add(undefined, true)), btn('Enregistrer', async () => {
       const splits = [...rows.children].map(r => ({ id: r.split, name: r.children[0].value, note: r.children[1].value }));
-      if (await call('save_category', { id: c?.id ?? null, game: g.id, name: name.value, splits })) { st.editing = false; refresh(); }
-    }, '.main'), btn('Annuler', () => { st.editing = false; refresh(); })));
+      const id = await call('save_category', { id: c?.id ?? null, game: g.id, name: name.value, splits });
+      if (id) { st.cat = id; endEdit(); }
+    }, '.main'), btn('Annuler', endEdit)));
   name.focus();
-}
-
-function trainTab(g) {
-  return [!g.targets.length && h('p.empty', {}, 'Rien à travailler pour le moment. Ajoute un boss ou un passage.'),
-    g.targets.map(t => h('section.card', {},
-      h('div.cardhead', {}, h('h2', {}, t.name), h('div.actions', {},
-        btn("Démarrer l'entraînement", () => call('start_training', { target: t.id }), '.main'), btn('Modifier', () => editTarget(g, t)),
-        sure('Retirer', async () => { await call('archive', { kind: 'target', id: t.id, archived: true }); refresh(); }))),
-      h('p.stats', {}, `${t.tries} essai${t.tries > 1 ? 's' : ''} · Réussite `, h('b', {}, pct(t.wins, t.tries)),
-        t.recent > 0 && [` · Sur les ${t.recent} derniers `, h('b', {}, pct(t.recent_wins, t.recent))], ' · Meilleur temps ', h('b', {}, fmt(t.best))),
-      t.note && h('p.note', {}, t.note))),
-    btn('+ Boss ou passage', () => editTarget(g, null))];
 }
 
 function editTarget(g, t) {
@@ -164,29 +221,60 @@ function editTarget(g, t) {
   const note = h('textarea', { value: t?.note ?? '', rows: 5, placeholder: 'Patterns, fenêtres, build… affiché dans l’overlay complet' });
   $('view').replaceChildren(h('h1', {}, t ? `Modifier ${t.name}` : 'Nouveau boss ou passage'), field('Nom', name), field('Note', note),
     h('div.actions', {}, btn('Enregistrer', async () => {
-      if (await call('save_target', { id: t?.id ?? null, game: g.id, name: name.value, note: note.value })) { st.editing = false; refresh(); }
-    }, '.main'), btn('Annuler', () => { st.editing = false; refresh(); })));
+      if (await call('save_target', { id: t?.id ?? null, game: g.id, name: name.value, note: note.value })) endEdit();
+    }, '.main'), btn('Annuler', endEdit)));
   name.focus();
 }
 
-function notesTab(g) {
+function notesView(g) {
   st.editing = true; // une session en fond ne doit pas effacer la saisie
   const notes = h('textarea', { value: g.notes, rows: 14, placeholder: 'Routes, stratégies, builds, liens vidéo…' });
   const name = h('input', { value: g.name }), args = h('input', { value: g.args, placeholder: 'vide dans la plupart des cas' });
-  return [field('Notes', notes), field('Nom du jeu', name), field("Arguments de lancement (utile pour un émulateur)", args), h('p.hint', {}, g.exe),
+  return [field('Notes', notes), field('Nom du jeu', name), field('Arguments de lancement (utile pour un émulateur)', args), h('p.hint', {}, g.exe),
     h('div.actions', {}, btn('Enregistrer', async () => {
       if (!name.value.trim()) return toast('Donne un nom au jeu.');
       if (await call('update_game', { id: g.id, name: name.value, args: args.value, notes: notes.value })) { toast('Enregistré.'); refresh(); }
     }, '.main'), sure('Retirer ce jeu', async () => { await call('archive', { kind: 'game', id: g.id, archived: true }); go('all'); }))];
 }
 
+// ---------- Focus ----------
+const act = (name, label, cls) => btn(label, () => call('action', { name }), cls);
+function controls(s) {
+  const run = s.kind === 'run';
+  return [act('split', s.status === 'ready' ? 'Départ' : s.status === 'paused' ? 'Reprendre' : run ? 'Split' : 'Réussi', '.main'), act('death', 'Mort'), act('undo', 'Annuler'),
+    run && act('pause', 'Pause'), act('reset', 'Remettre à zéro'), btn('Terminer', () => call('end_session'))];
+}
+function focusView() {
+  const on = st.focus && st.page === 'game', g = st.game;
+  document.body.classList.toggle('focused', on);
+  if (!on) return $('focus').replaceChildren();
+  const s = live.s?.gameId === g.id ? live.s : null, c = category(g);
+  let top, big, under, bottom;
+  if (s?.kind === 'run') {
+    const cur = s.splits.find(x => !x.done), last = s.splits.findLast(x => x.delta != null);
+    top = cur ? cur.name : 'Run terminée'; bottom = track(s.splits, true);
+    under = last ? h('span.pill' + (last.gold ? '.gold' : last.delta <= 0 ? '.good' : '.bad'), {}, `${fmtDelta(last.delta)} sur ${last.name}`) : h('span.pill', {}, plural(s.deaths, 'mort'));
+  } else if (s) {
+    top = s.title; under = h('span.pill' + (s.last == null ? '' : s.last ? '.good' : '.bad'), {}, `${s.wins} sur ${plural(s.tries, 'essai')} cette session`);
+    bottom = s.note && h('p.note', {}, s.note);
+  } else {
+    top = c ? `Record ${c.name}` : 'Aucune catégorie'; big = fmt(c?.pb); under = c && plural(c.runs, 'run');
+    bottom = c && track(c.splits, true);
+  }
+  $('focus').replaceChildren(
+    h('div.row', {}, h('b', {}, g.name), viewToggle()),
+    h('div.mid', {}, h('h2', {}, top), s ? h('div.giant', { 'data-t': '' }) : h('div.giant', {}, big), h('div', {}, under)),
+    h('div', {}, bottom), h('div.dock', {}, s ? controls(s) : c ? [btn('Démarrer', () => startRun(c), '.main'), g.categories.length > 1 && catPills(g)] : btn('Créer une catégorie', () => { st.focus = false; focusView(); editCategory(g, null); }, '.main')));
+  tickLive($('focus'));
+}
+
 // ---------- Réglages ----------
-const pick = (title, key, options) => [h('h2', {}, title), h('div.actions', {}, options.map(([v, l]) =>
-  btn(l, () => { localStorage[key] = v; theme(); refresh(); }, (localStorage[key] || '') === v ? '.main' : '')))];
+const pick = (title, key, options) => [h('h2', {}, title), h('div.toggle', {}, options.map(([v, l]) =>
+  btn(l, () => { localStorage[key] = v; theme(); refresh(); }, (localStorage[key] || '') === v ? '.on' : '')))];
 
 function settingsView() {
   const keyBtn = k => {
-    const b = btn(k.key, () => {
+    const b = btn(k.key.replace('Numpad', 'Pavé '), () => {
       b.textContent = 'Appuie sur une touche…';
       const on = async ev => {
         ev.preventDefault();
@@ -204,40 +292,35 @@ function settingsView() {
   };
   const corners = { tl: 'Haut gauche', tr: 'Haut droite', bl: 'Bas gauche', br: 'Bas droite' };
   return [h('h1', {}, 'Réglages'), h('h2', {}, 'Touches'),
-    h('p.hint', {}, "Actives seulement pendant une session. Pour le pavé numérique, Verr Num doit être allumé. Clique sur une touche pour la changer, Échap pour annuler."),
+    h('p.hint', {}, 'Actives seulement pendant une session. Pour le pavé numérique, Verr Num doit être allumé. Clique sur une touche pour la changer, Échap pour annuler.'),
     table(['Action', 'Touche'], st.lib.keys.map(k => [LABELS[k.action], keyBtn(k)])),
-    pick('Style', 'look', [['', 'Cible'], ['round', 'Rond']]), pick("Fond de l'app", 'night', [['', 'Blanc'], ['1', 'Noir']]),
-    pick("Fond de l'overlay", 'overlayWhite', [['', 'Noir'], ['1', 'Blanc']]),
-    h('h2', {}, "Coin de l'overlay"), h('div.actions', {}, Object.entries(corners).map(([k, l]) =>
-      btn(l, async () => { await call('set_corner', { corner: k }); refresh(); }, st.lib.corner === k ? '.main' : ''))),
+    pick("Fond de l'app", 'night', [['', 'Blanc'], ['1', 'Noir']]), pick("Fond de l'overlay", 'overlayWhite', [['', 'Noir'], ['1', 'Blanc']]),
+    h('h2', {}, "Coin de l'overlay"), h('div.toggle', {}, Object.entries(corners).map(([k, l]) =>
+      btn(l, async () => { await call('set_corner', { corner: k }); refresh(); }, st.lib.corner === k ? '.on' : ''))),
     st.lib.archived.length > 0 && [h('h2', {}, 'Retirés'), table(['Nom', 'Où', ''], st.lib.archived.map(a => [a.name, a.label,
       btn('Remettre', async () => { await call('archive', { kind: a.kind, id: a.id, archived: false }); refresh(); })]))]];
 }
 
 // ---------- Session en cours ----------
-let clock;
 function bar(s) {
   live.set(s);
-  if (!s) { clock = null; $('bar').replaceChildren(); return; }
-  clock = h('b.clock');
-  const a = (n, l) => btn(l, () => call('action', { name: n }));
-  const run = s.kind === 'run';
-  $('bar').replaceChildren(h('div.session.aim', {}, h('span', {}, `${s.game} · ${s.title}`), clock,
-    h('div.actions', {}, a('split', s.status === 'ready' ? 'Départ' : s.status === 'paused' ? 'Reprendre' : run ? 'Split' : 'Réussi'), a('death', 'Mort'), a('undo', 'Annuler'),
-      run && a('pause', 'Pause'), a('reset', 'Remettre à zéro'), btn('Terminer la session', () => call('end_session'), '.main'))),
-    ...(s.keyErrors.length ? [h('p.bad', {}, `Touches prises par une autre app : ${s.keyErrors.join(', ')}. Change-les dans les réglages.`)] : []));
-  tick();
+  $('bar').replaceChildren(...(s ? [h('div.session', {}, h('span', {}, `${s.game} · ${s.title}`), h('b.clock', { 'data-t': '' }), h('div.actions', {}, controls(s))),
+    s.keyErrors.length > 0 && h('p.bad', {}, `Touches prises par une autre app : ${s.keyErrors.join(', ')}. Change-les dans les réglages.`)].filter(Boolean) : []));
+  tickLive(document);
 }
-const tick = () => { if (clock) clock.textContent = fmt(live.elapsed(), live.s.ticking ? 1 : 2); };
-setInterval(tick, 50);
+setInterval(() => tickLive(document), 50);
 
-listen('session', ev => { bar(ev.payload); if (!st.editing && st.page !== 'settings' && st.page !== 'add') refresh(); });
+listen('session', ev => {
+  bar(ev.payload);
+  if (st.focus) focusView();
+  if (!st.editing && st.page !== 'settings' && st.page !== 'add') refresh();
+});
 listen('problem', ev => toast(ev.payload));
 listen('running', ev => {
   if (!st.lib) return;
   st.lib.running = ev.payload.running;
   const started = ev.payload.started[0];
-  if (started && !st.editing && !live.s && st.page !== 'add') go('game', started); else side();
+  if (started && started !== st.id && !st.editing && !live.s && st.page !== 'add') go('game', started); else side();
 });
 invoke('session').then(bar);
 refresh();

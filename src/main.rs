@@ -24,7 +24,7 @@ struct Training { target: i64, since: Option<i64>, tries: Vec<(i64, bool)>, last
 
 enum Mode { Run { category: i64, run_id: Option<i64>, run: Run }, Training(Training) }
 
-struct Session { game: String, title: String, note: String, mode: Mode }
+struct Session { game_id: i64, game: String, title: String, note: String, mode: Mode }
 
 /// Ordre des verrous : toujours `session` avant `db`.
 struct App {
@@ -49,15 +49,16 @@ fn snapshot(app: &App) -> Value {
     let guard = app.session.lock().unwrap();
     let Some(s) = guard.as_ref() else { return Value::Null };
     let c = app.db.lock().unwrap();
-    let mut v = json!({ "game": s.game, "title": s.title, "note": s.note,
+    let mut v = json!({ "gameId": s.game_id, "corner": db::setting(&c, "corner", "tr"), "game": s.game, "title": s.title, "note": s.note,
         "overlay": db::setting(&c, "overlay", "mini"), "keyErrors": *app.key_errors.lock().unwrap() });
     match &s.mode {
-        Mode::Run { run, .. } => {
+        Mode::Run { run, category, .. } => {
             let splits: Vec<Value> = run.splits.iter().enumerate().map(|(i, sp)| json!({
                 "name": sp.name, "note": sp.note, "pb": sp.pb, "time": run.times.get(i).copied().flatten(),
                 "done": i < run.times.len(), "delta": run.delta(i), "gold": run.is_gold(i),
             })).collect();
             v["kind"] = "run".into();
+            v["category"] = (*category).into();
             v["status"] = json!(run.status);
             v["ticking"] = (run.status == Status::Running).into();
             v["elapsed"] = run.elapsed(t).into();
@@ -175,12 +176,12 @@ async fn start_run(h: AppHandle, category: i64) -> Res<()> {
     let s = {
         let app = h.state::<App>();
         let c = app.db.lock().unwrap();
-        let (title, game): (String, String) = c.query_row(
-            "SELECT c.name, g.name FROM categories c JOIN games g ON g.id=c.game_id WHERE c.id=?1",
-            [category], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+        let (title, game, game_id): (String, String, i64) = c.query_row(
+            "SELECT c.name, g.name, g.id FROM categories c JOIN games g ON g.id=c.game_id WHERE c.id=?1",
+            [category], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?;
         let run = Run::new(db::load_splits(&c, category).map_err(e)?);
         if run.splits.is_empty() { return Err("Ajoute au moins un split.".into()); }
-        Session { game, title, note: String::new(), mode: Mode::Run { category, run_id: None, run } }
+        Session { game_id, game, title, note: String::new(), mode: Mode::Run { category, run_id: None, run } }
     };
     begin(&h, s)
 }
@@ -190,10 +191,10 @@ async fn start_training(h: AppHandle, target: i64) -> Res<()> {
     let s = {
         let app = h.state::<App>();
         let c = app.db.lock().unwrap();
-        let (title, note, game) = c.query_row(
-            "SELECT t.name, t.note, g.name FROM targets t JOIN games g ON g.id=t.game_id WHERE t.id=?1",
-            [target], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?;
-        Session { game, title, note, mode: Mode::Training(Training {
+        let (title, note, game, game_id) = c.query_row(
+            "SELECT t.name, t.note, g.name, g.id FROM targets t JOIN games g ON g.id=t.game_id WHERE t.id=?1",
+            [target], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(e)?;
+        Session { game_id, game, title, note, mode: Mode::Training(Training {
             target, since: None, tries: vec![], last: None, last_press: -1000 }) }
     };
     begin(&h, s)
