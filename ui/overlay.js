@@ -1,5 +1,5 @@
 const box = document.getElementById('box');
-let pill, sig = '', open = false;
+let pill, sig = null, open = false, dragging = false;
 
 function panel(s) {
   if (s.kind === 'run') {
@@ -12,26 +12,46 @@ function panel(s) {
 }
 
 /** Chaque commande avec sa touche. Cliquable quand la souris est sur l'overlay. */
-const menu = s => h('div.panel.menu', {}, [...commands(s), ['overlay', s.overlay === 'full' ? 'Moins de détails' : 'Plus de détails'], ['help', 'Garder / cacher cette liste']].map(([a, label]) =>
-  h('button' + (a === 'split' ? '.main' : ''), { onclick: () => invoke('action', { name: a }) }, h('span', {}, label), h('kbd', {}, keyName(s.keys[a])))));
+const menu = s => h('div.panel.menu', { inert: !open }, [...commands(s), ['overlay', s.overlay === 'full' ? 'Moins de détails' : 'Plus de détails'], ['help', 'Garder / cacher cette liste']].map(([a, label], i) =>
+  h('button' + (a === 'split' ? '.main' : ''), { style: `--i:${i}`, onclick: () => invoke('action', { name: a }) }, h('span', {}, label), h('kbd', {}, keyName(s.keys[a])))));
 
-function fit() {
-  const r = box.getBoundingClientRect(), hot = Math.max(0, ...[...box.children].map(c => c.offsetWidth));
-  invoke('fit_overlay', { width: 320, height: Math.ceil(r.height), hot });
+/** Dit à Rust quelle zone réagit à la souris : le chrono, plus ce qui est ouvert dessous. */
+function hot() {
+  const under = box.querySelector(open ? '.menu' : '.info'), time = box.querySelector('.time');
+  if (time) invoke('hot_overlay', { width: Math.max(time.offsetWidth, under?.offsetWidth ?? 0), height: time.offsetHeight + (under ? 8 + under.offsetHeight : 0) });
 }
+
+const look = () => { box.className = [live.s?.corner, open && 'open', dragging && 'dragging'].filter(Boolean).join(' '); };
+
+/** Attrape le chrono et le pose où on veut ; la liste se cale ensuite vers le centre de l'écran. */
+async function drag(ev) {
+  if (ev.button || dragging) return;
+  const time = box.querySelector('.time');
+  dragging = true; look();
+  try {
+    const corner = await invoke('drag_overlay', { width: time.offsetWidth, height: time.offsetHeight });
+    if (corner !== live.s?.corner && live.s) {
+      // La fenêtre change de côté : on efface le temps du changement pour ne pas voir le saut.
+      box.style.opacity = 0; await wait(110);
+      live.s.corner = corner; look();
+      await invoke('place_overlay'); await wait(40);
+      box.style.opacity = '';
+    }
+  } finally { dragging = false; look(); hot(); }
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
 
 function render(s) {
   live.set(s);
-  sig = '';
-  if (!s) { box.replaceChildren(); return; }
+  sig = null;
+  if (!s) { open = false; box.replaceChildren(); look(); return; }
   pill = h('span.pill');
-  box.className = s.corner;
-  box.replaceChildren(h('div.time', {}, h('b.' + s.status, { 'data-t': '' }), pill));
-  if (open) box.append(menu(s));
-  if (s.overlay === 'full') box.append(panel(s));
-  if (s.keyErrors.length) box.append(h('div.panel.bad', {}, `Touches prises par une autre app : ${s.keyErrors.join(', ')}`));
+  const info = h('div.info', {}, s.keyErrors.length > 0 && h('div.panel.bad', {}, `Touches prises par une autre app : ${s.keyErrors.join(', ')}`), s.overlay === 'full' && panel(s));
+  look();
+  box.replaceChildren(h('div.time', { onpointerdown: drag, title: 'Glisser pour déplacer' }, h('b.' + s.status, { 'data-t': '' }), pill),
+    h('div.stack', {}, menu(s), info.childNodes.length > 0 && info));
   tick();
-  fit();
+  hot();
 }
 
 function tick() {
@@ -52,5 +72,9 @@ addEventListener('storage', theme);
 theme();
 setInterval(tick, 50);
 listen('session', ev => render(ev.payload));
-listen('commands', ev => { open = ev.payload; if (live.s) render(live.s); });
+listen('commands', ev => {
+  open = ev.payload; look();
+  const m = box.querySelector('.menu');
+  if (m) { m.inert = !open; hot(); }
+});
 invoke('session').then(render);

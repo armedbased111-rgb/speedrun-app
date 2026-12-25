@@ -296,7 +296,7 @@ function settingsView() {
     h('p.hint', {}, 'Actives seulement pendant une session. Pour le pavé numérique, Verr Num doit être allumé. Clique sur une touche pour la changer, Échap pour annuler.'),
     table(['Action', 'Touche'], st.lib.keys.map(k => [LABELS[k.action], keyBtn(k)])),
     pick("Fond de l'app", 'night', [['', 'Blanc'], ['1', 'Noir']]), pick("Fond de l'overlay", 'overlayWhite', [['', 'Noir'], ['1', 'Blanc']]),
-    h('h2', {}, "Coin de l'overlay"), h('div.toggle', {}, Object.entries(corners).map(([k, l]) =>
+    h('h2', {}, "Position de l'overlay"), h('p.hint', {}, 'En jeu, attrape le chrono à la souris et pose-le où tu veux. Ces boutons le remettent dans un coin.'), h('div.toggle', {}, Object.entries(corners).map(([k, l]) =>
       btn(l, async () => { await call('set_corner', { corner: k }); refresh(); }, st.lib.corner === k ? '.on' : ''))),
     st.lib.archived.length > 0 && [h('h2', {}, 'Retirés'), table(['Nom', 'Où', ''], st.lib.archived.map(a => [a.name, a.label,
       btn('Remettre', async () => { await call('archive', { kind: a.kind, id: a.id, archived: false }); refresh(); })]))]];

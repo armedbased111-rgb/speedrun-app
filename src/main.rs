@@ -2,14 +2,14 @@
 mod db;
 mod engine;
 mod games;
-mod hover;
+mod overlay;
 
 use engine::{Run, Status};
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, path::Path, sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex, OnceLock}, time::{Duration, Instant}};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -36,8 +36,9 @@ struct App {
     /// Commandes de l'overlay : souris dessus, ou gardées ouvertes par la touche.
     hover: AtomicBool,
     pinned: AtomicBool,
-    /// Largeur vraiment occupée dans la fenêtre de l'overlay (le reste est transparent).
-    hot_width: Mutex<f64>,
+    dragging: AtomicBool,
+    /// Zone vraiment occupée dans la fenêtre de l'overlay, en pixels logiques.
+    hot: Mutex<(f64, f64)>,
 }
 
 /// (action, touche par défaut)
@@ -115,6 +116,7 @@ fn begin(h: &AppHandle, session: Session) -> Res<()> {
         if h.global_shortcut().register(k.as_str()).is_err() { errors.push(k); }
     }
     *app.key_errors.lock().unwrap() = errors;
+    let _ = overlay::place(h);
     if let Some(w) = h.get_webview_window("overlay") {
         let _ = w.show();
         let _ = w.set_always_on_top(true);
@@ -244,19 +246,16 @@ async fn end_session(h: AppHandle) -> Res<()> { finish(&h) }
 #[tauri::command]
 fn session(app: State<App>) -> Value { snapshot(&app) }
 
-/// L'overlay annonce sa taille, on le recale dans son coin.
+/// L'overlay annonce la zone qu'il occupe vraiment : le reste de sa fenêtre est transparent.
 #[tauri::command]
-async fn fit_overlay(h: AppHandle, width: f64, height: f64, hot: f64) -> Res<()> {
-    *h.state::<App>().hot_width.lock().unwrap() = hot;
-    let w = h.get_webview_window("overlay").ok_or("pas d'overlay")?;
-    let corner = db::setting(&h.state::<App>().db.lock().unwrap(), "corner", "tr");
-    let m = w.primary_monitor().map_err(e)?.ok_or("pas d'écran")?;
-    let k = m.scale_factor();
-    let (pw, ph, pad) = ((width * k) as i32, (height * k) as i32, (16.0 * k) as i32);
-    w.set_size(LogicalSize::new(width, height)).map_err(e)?;
-    let x = if corner.ends_with('r') { m.size().width as i32 - pw - pad } else { pad };
-    let y = if corner.starts_with('b') { m.size().height as i32 - ph - pad } else { pad };
-    w.set_position(PhysicalPosition::new(m.position().x + x, m.position().y + y)).map_err(e)
+fn hot_overlay(app: State<App>, width: f64, height: f64) { *app.hot.lock().unwrap() = (width, height); }
+
+#[tauri::command]
+async fn place_overlay(h: AppHandle) -> Res<()> { overlay::place(&h).map_err(e) }
+
+#[tauri::command]
+async fn drag_overlay(h: AppHandle, width: f64, height: f64) -> Res<String> {
+    tauri::async_runtime::spawn_blocking(move || overlay::drag(&h, width, height)).await.map_err(e)?
 }
 
 // ---------- Bibliothèque ----------
@@ -429,7 +428,8 @@ fn set_key(app: State<App>, action: String, key: String) -> Res<()> {
 #[tauri::command]
 fn set_corner(h: AppHandle, corner: String) -> Res<()> {
     if !["tl", "tr", "bl", "br"].contains(&corner.as_str()) { return Err("coin inconnu".into()); }
-    db::set_setting(&h.state::<App>().db.lock().unwrap(), "corner", &corner).map_err(e)?;
+    overlay::save(&h.state::<App>().db.lock().unwrap(), &corner, overlay::MARGIN, overlay::MARGIN).map_err(e)?;
+    overlay::place(&h).map_err(e)?;
     emit(&h);
     Ok(())
 }
@@ -512,13 +512,13 @@ fn main() {
             let c = db::open(&dir)?;
             if let Err(x) = db::backup(&c, &dir) { eprintln!("sauvegarde impossible : {x}"); }
             a.manage(App { db: Mutex::new(c), session: Mutex::new(None), running: Mutex::default(), key_errors: Mutex::default(),
-                hover: AtomicBool::new(false), pinned: AtomicBool::new(false), hot_width: Mutex::new(0.0) });
+                hover: AtomicBool::new(false), pinned: AtomicBool::new(false), dragging: AtomicBool::new(false), hot: Mutex::default() });
             // Après `manage` seulement : les pages interrogent la base dès leur ouverture.
             for w in &a.config().app.windows { tauri::WebviewWindowBuilder::from_config(a.handle(), w)?.build()?; }
             let h = a.handle().clone();
             std::thread::spawn(move || watch(h));
             let h = a.handle().clone();
-            std::thread::spawn(move || hover::watch(h));
+            std::thread::spawn(move || overlay::watch(h));
             Ok(())
         })
         .on_window_event(|w, ev| {
@@ -528,7 +528,7 @@ fn main() {
                 w.app_handle().exit(0);
             }
         })
-        .invoke_handler(tauri::generate_handler![start_run, start_training, action, end_session, session, fit_overlay,
+        .invoke_handler(tauri::generate_handler![start_run, start_training, action, end_session, session, hot_overlay, place_overlay, drag_overlay,
             pick_exe, pick_folder, add_game, update_game, archive, launch_game, library, game, overview,
             save_category, save_target, delete_run, set_key, set_corner])
         .run(tauri::generate_context!())

@@ -94,7 +94,20 @@ th, td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); } tbod
 
 /* Overlay : noir par défaut (un bloc blanc éblouit sur un jeu sombre), blanc au choix */
 body.ov { display: block; background: transparent; overflow: hidden; user-select: none; --glass: rgba(255, 255, 255, .93); } .night body.ov { --glass: rgba(18, 18, 22, .92); }
-.ov #box { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; } .ov #box:is(.tl, .bl) { align-items: flex-start; } .ov #box:is(.bl, .br) { flex-direction: column-reverse; }
+/* Fenêtre fixe : le chrono est dans un coin, la liste et le détail partagent la place d'à côté. */
+.ov #box { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; transition: opacity .1s; }
+.ov #box:is(.tl, .bl) { align-items: flex-start; } .ov #box:is(.bl, .br) { flex-direction: column-reverse; }
+.stack { display: grid; } .stack > * { grid-area: 1 / 1; align-self: start; justify-self: end; } .info { display: grid; gap: 8px; }
+#box:is(.tl, .bl) .stack > * { justify-self: start; } #box:is(.bl, .br) .stack > * { align-self: end; }
+.time { cursor: grab; touch-action: none; transition: scale .28s var(--ease); } .open .time { scale: 1.02; } .dragging .time { cursor: grabbing; scale: 1.05; }
+#box { --ease: cubic-bezier(.22, 1, .36, 1); --from: -14px; --origin: 100% 0; } #box.tl { --origin: 0 0; } #box.br { --origin: 100% 100%; --from: 14px; } #box.bl { --origin: 0 100%; --from: 14px; }
+.time { transform-origin: var(--origin); }
+.menu, .info { transform-origin: var(--origin); transition: opacity .22s ease, translate .42s var(--ease), scale .42s var(--ease), visibility 0s .22s; }
+.menu { opacity: 0; visibility: hidden; translate: 0 var(--from); scale: .94; }
+.open:not(.dragging) .menu { opacity: 1; visibility: visible; translate: 0; scale: 1; transition-delay: 0s; }
+.open .info, .dragging .info { opacity: 0; visibility: hidden; scale: .97; }
+.menu button { opacity: 0; translate: 0 calc(var(--from) / 2); transition: background-color .15s, opacity .25s ease, translate .4s var(--ease); }
+.open .menu button { opacity: 1; translate: 0; transition-delay: 0s, calc(var(--i, 0) * 18ms), calc(var(--i, 0) * 18ms); }
 .time { display: flex; align-items: center; gap: 12px; background: var(--glass); border-radius: 99px; padding: 8px 10px 8px 18px; min-height: 50px; }
 .time b { font-size: 26px; letter-spacing: -.045em; line-height: 1.2; } .time b:is(.paused, .ready) { color: var(--soft); } .time b.finished { color: var(--blue); }
 .time .pill { padding: 5px 11px; } .time .pill[hidden] { display: none; }
