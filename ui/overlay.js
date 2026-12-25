@@ -1,14 +1,30 @@
 const box = document.getElementById('box');
 let pill, sig = null, open = false, dragging = false;
 
+/** 5 splits au plus : deux faits, celui en cours, le suivant, et toujours le dernier (le temps à battre). */
+function rows(splits) {
+  const n = splits.length, max = 5, at = splits.findIndex(x => !x.done), cur = at < 0 ? n - 1 : at;
+  const from = Math.max(0, Math.min(cur - 2, n - max)), seen = splits.slice(from, from + max);
+  const cut = from + max < n;
+  if (cut) seen[max - 1] = splits[n - 1];
+  return h('div.splits', {}, seen.map((x, i) => h('div' + (x === splits[at] ? '.now' : x.done ? '.done' : '') + (cut && i === max - 1 ? '.end' : ''), {},
+    h('span', {}, x.name), h('small', {}, x.deaths ? `${x.deaths} ${word(x.deaths, 'mort')}` : ''), h('b' + (x.gold ? '.gold' : x.delta == null ? '' : x.delta <= 0 ? '.good' : '.bad'), {}, x.done ? fmtDelta(x.delta) : ''),
+    h('span', {}, x.done ? x.time == null ? 'sauté' : fmt(x.time, 0) : fmt(x.pb, 0)))));
+}
+
+/** Une rangée de chiffres : la valeur, et ce que c'est dessous. */
+const figures = list => h('div.figures', {}, list.map(([value, label, cls = '']) => h('div', {}, h('b' + cls, {}, value), h('small', {}, label))));
+const word = (n, w) => `${w}${n > 1 ? 's' : ''}`;
+
 function panel(s) {
   if (s.kind === 'run') {
     const cur = s.splits.find(x => !x.done);
-    return h('div.panel', {}, h('div.row', {}, h('b', {}, cur ? cur.name : 'Run terminée'), h('small', {}, cur ? `record ${fmt(cur.pb, 0)}` : `record ${fmt(s.splits.at(-1).pb)}`)),
-      track(s.splits), s.deaths > 0 && h('small', {}, `${s.deaths} mort${s.deaths > 1 ? 's' : ''}`), cur?.note && h('p', {}, cur.note));
+    return h('div.panel', {}, figures([[s.deaths, word(s.deaths, 'mort')], ['nº ' + s.number, 'run'], [s.finished, word(s.finished, 'terminée')]]),
+      track(s.splits), rows(s.splits), cur?.note && h('p', {}, cur.note));
   }
-  return h('div.panel', {}, h('div.row', {}, h('b', {}, s.title), h('small', {}, `meilleur ${fmt(s.all.best)}`)),
-    h('small', {}, `Cette session ${pct(s.wins, s.tries)} · Depuis le début ${s.all.wins}/${s.all.tries} (${pct(s.all.wins, s.all.tries)})`), s.note && h('p', {}, s.note));
+  const lost = s.tries - s.wins;
+  return h('div.panel', {}, h('b', {}, s.title), figures([[s.tries, word(s.tries, 'essai')], [lost, word(lost, 'mort')], [pct(s.wins, s.tries), 'réussite']]),
+    h('small', {}, `Depuis le début : ${s.all.wins}/${s.all.tries} (${pct(s.all.wins, s.all.tries)}) · Meilleur ${fmt(s.all.best)}`), s.note && h('p', {}, s.note));
 }
 
 const SHORT = { skip: 'Sauter', reset: 'Zéro', overlay: 'Détails', help: 'Épingler' };
@@ -53,7 +69,7 @@ function render(s) {
   pill = h('span.pill');
   const info = h('div.info', {}, s.keyErrors.length > 0 && h('div.panel.bad', {}, `Touches prises par une autre app : ${s.keyErrors.join(', ')}`), s.overlay === 'full' && panel(s));
   look();
-  box.replaceChildren(h('div.time', { onpointerdown: drag }, cmds(s), h('b.' + s.status, { 'data-t': '' }), pill),
+  box.replaceChildren(h('div.time', { onpointerdown: drag }, cmds(s), h('b.' + s.status, { 'data-t': '' }), pill, s.kind === 'run' && s.deaths > 0 && h('span.pill.deaths', {}, `${s.deaths} ${word(s.deaths, 'mort')}`)),
     ...(info.childNodes.length ? [info] : []));
   // Largeur mesurée une fois : c'est elle que la pastille anime.
   box.style.setProperty('--w', box.querySelector('.cmds > div').offsetWidth + 'px');

@@ -61,10 +61,14 @@ fn snapshot(app: &App) -> Value {
         "overlay": db::setting(&c, "overlay", "mini"),
         "keys": KEYS.iter().map(|(a, d)| (a.to_string(), key_of(&c, a, d).into())).collect::<serde_json::Map<_, _>>(), "keyErrors": *app.key_errors.lock().unwrap() });
     match &s.mode {
-        Mode::Run { run, category, .. } => {
+        Mode::Run { run, category, run_id } => {
+            let (runs, finished): (i64, i64) = c.query_row("SELECT COUNT(*), COUNT(total_ms) FROM runs WHERE category_id=?1", [category],
+                |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or_default();
+            v["number"] = (runs + run_id.is_none() as i64).into();
+            v["finished"] = finished.into();
             let splits: Vec<Value> = run.splits.iter().enumerate().map(|(i, sp)| json!({
                 "name": sp.name, "note": sp.note, "pb": sp.pb, "time": run.times.get(i).copied().flatten(),
-                "done": i < run.times.len(), "delta": run.delta(i), "gold": run.is_gold(i),
+                "done": i < run.times.len(), "delta": run.delta(i), "gold": run.is_gold(i), "deaths": run.split_deaths[i],
             })).collect();
             v["kind"] = "run".into();
             v["category"] = (*category).into();
@@ -335,7 +339,8 @@ fn game(app: State<App>, id: i64) -> Res<Value> {
     for cat in &mut cats {
         let cid = cat["id"].as_i64().unwrap_or(0);
         let sp = db::load_splits(&c, cid).map_err(e)?;
-        cat["splits"] = sp.iter().map(|s| json!({ "id": s.id, "name": s.name, "note": s.note, "pb": s.pb, "best": s.best })).collect::<Vec<_>>().into();
+        let deaths = |id: i64| c.query_row("SELECT COALESCE(SUM(deaths),0) FROM run_splits WHERE split_id=?1", [id], |r| r.get::<_, i64>(0)).unwrap_or(0);
+        cat["splits"] = sp.iter().map(|s| json!({ "id": s.id, "deaths": deaths(s.id), "name": s.name, "note": s.note, "pb": s.pb, "best": s.best })).collect::<Vec<_>>().into();
     }
     g["categories"] = cats.into();
     g["runs"] = q("SELECT r.id, c.name category, datetime(r.started_at,'unixepoch','localtime') at, r.total_ms, r.elapsed_ms, r.deaths,

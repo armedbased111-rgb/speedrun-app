@@ -23,6 +23,8 @@ pub struct Run {
     pub splits: Vec<Split>,
     pub times: Vec<Option<i64>>,
     pub deaths: i64,
+    /// Morts sur chaque split.
+    pub split_deaths: Vec<i64>,
     pub status: Status,
     acc: i64,
     since: Option<i64>,
@@ -31,7 +33,7 @@ pub struct Run {
 
 impl Run {
     pub fn new(splits: Vec<Split>) -> Self {
-        Run { splits, times: vec![], deaths: 0, status: Status::Ready, acc: 0, since: None, last_press: None }
+        Run { split_deaths: vec![0; splits.len()], splits, times: vec![], deaths: 0, status: Status::Ready, acc: 0, since: None, last_press: None }
     }
 
     fn clock(&self, now: i64) -> i64 { self.acc + self.since.map_or(0, |s| now - s) }
@@ -88,7 +90,10 @@ impl Run {
 
     pub fn death(&mut self) -> bool {
         let ok = matches!(self.status, Status::Running | Status::Paused);
-        if ok { self.deaths += 1; }
+        if ok {
+            self.deaths += 1;
+            if let Some(d) = self.split_deaths.get_mut(self.times.len()) { *d += 1; }
+        }
         ok
     }
 
@@ -129,6 +134,18 @@ mod tests {
         assert_eq!((r.delta(0), r.delta(1)), (Some(-200), Some(0)));
         assert!(r.is_gold(0) && !r.is_gold(1));
         assert!(!r.split(9000));
+    }
+
+    #[test]
+    fn deaths_go_to_the_current_split() {
+        let mut r = run(2);
+        assert!(!r.death());
+        r.split(0);
+        r.death();
+        r.split(1000);
+        r.death();
+        r.death();
+        assert_eq!((r.deaths, r.split_deaths.as_slice()), (3, &[1, 2][..]));
     }
 
     #[test]

@@ -40,7 +40,15 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 pub fn open(dir: &Path) -> Result<Connection> {
     let c = Connection::open(dir.join("speedrun.db"))?;
     c.execute_batch(SCHEMA)?;
+    migrate(&c)?;
     Ok(c)
+}
+
+/// Ajoute aux bases existantes les colonnes venues après la v0.2.
+fn migrate(c: &Connection) -> Result<()> {
+    let has: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('run_splits') WHERE name='deaths')", [], |r| r.get(0))?;
+    if !has { c.execute_batch("ALTER TABLE run_splits ADD COLUMN deaths INTEGER NOT NULL DEFAULT 0")?; }
+    Ok(())
 }
 
 /// Une copie par jour, on garde les 14 dernières.
@@ -123,8 +131,8 @@ pub fn save_run(c: &mut Connection, id: Option<i64>, category: i64, run: &Run, n
     tx.execute("DELETE FROM run_splits WHERE run_id=?1", [id])?;
     for (i, t) in run.times.iter().enumerate() {
         let s = &run.splits[i];
-        tx.execute("INSERT INTO run_splits VALUES(?1,?2,?3,?4,?5,?6)",
-            params![id, i as i64, s.id, s.name, t, run.segment(i)])?;
+        tx.execute("INSERT INTO run_splits(run_id,pos,split_id,name,time_ms,segment_ms,deaths) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![id, i as i64, s.id, s.name, t, run.segment(i), run.split_deaths[i]])?;
     }
     tx.commit()?;
     Ok(id)
@@ -185,6 +193,8 @@ mod tests {
     fn mem() -> Connection {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(SCHEMA).unwrap();
+        migrate(&c).unwrap();
+        migrate(&c).unwrap(); // sans effet la deuxième fois
         c.execute_batch("INSERT INTO games(id,name,exe) VALUES(1,'G','g.exe');
             INSERT INTO categories(id,game_id,name) VALUES(1,1,'any%');").unwrap();
         save_splits(&c, 1, &[(None, "A".into(), "".into()), (None, "B".into(), "".into())]).unwrap();

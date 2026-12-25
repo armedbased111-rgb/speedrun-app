@@ -98,24 +98,33 @@ body.ov { display: block; background: transparent; overflow: hidden; user-select
 .ov #box { --ease: cubic-bezier(.24, 1.12, .34, 1); position: fixed; inset: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; transition: opacity .1s; }
 .ov #box:is(.tl, .bl) { align-items: flex-start; } .ov #box:is(.bl, .br) { flex-direction: column-reverse; }
 .info { display: grid; gap: 8px; transition: opacity .2s; } .dragging .info { opacity: 0; }
-.cmds { width: 0; height: 40px; display: flex; justify-content: flex-end; overflow: hidden; transition: width .55s var(--ease); }
+.cmds { width: 0; height: 40px; display: flex; justify-content: flex-end; overflow: hidden; transition: width .75s var(--ease); }
 .cmds > div { flex: none; display: flex; flex-direction: row-reverse; gap: 2px; padding-right: 14px; }
 :is(.tl, .bl) .cmds { order: 1; justify-content: flex-start; } :is(.tl, .bl) .cmds > div { flex-direction: row; padding: 0 0 0 8px; }
 .open:not(.dragging) .cmds { width: var(--w); }
 .cmds button { height: 40px; min-width: 58px; padding: 0 12px; background: none; font-size: 13px; line-height: 1.15; opacity: 0; scale: .8; filter: blur(4px);
-  transition: background-color .15s, opacity .3s ease, scale .5s var(--ease), filter .3s ease; }
+  transition: background-color .15s, opacity .4s ease, scale .65s var(--ease), filter .4s ease; }
 .cmds kbd { display: block; margin: 2px 0 0; padding: 0; background: none; font-size: 11px; color: var(--soft); }
 .cmds button:hover { background: color-mix(in srgb, var(--ink) 12%, transparent); } .cmds button.main { background: var(--royal); } .cmds button.main:hover { background: #3a58f0; } .cmds .main kbd { color: #dfe4ff; }
-.open:not(.dragging) .cmds button { opacity: 1; scale: 1; filter: none; transition-delay: 0s, calc(40ms + var(--i) * 28ms), calc(40ms + var(--i) * 28ms), calc(40ms + var(--i) * 28ms); }
+.open:not(.dragging) .cmds button { opacity: 1; scale: 1; filter: none; transition-delay: 0s, calc(50ms + var(--i) * 34ms), calc(50ms + var(--i) * 34ms), calc(50ms + var(--i) * 34ms); }
 .time { cursor: grab; touch-action: none; transition: scale .3s var(--ease); } .dragging .time { cursor: grabbing; scale: 1.05; }
 .time { display: flex; align-items: center; background: var(--glass); border-radius: 99px; padding: 5px 9px; height: 50px; } .time > b { margin: 0 9px; }
 .time b { font-size: 26px; letter-spacing: -.045em; line-height: 1.2; } .time b:is(.paused, .ready) { color: var(--soft); } .time b.finished { color: var(--blue); }
 .time .pill { padding: 5px 11px; } .time .pill[hidden] { display: none; }
 .panel { background: var(--glass); border-radius: 24px; padding: 14px 18px; width: 280px; } .panel .row b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .panel .row small { flex: none; }
-.panel .track { margin: 11px 0 6px; } .panel .track i { height: 8px; } html:not(.night) .ov .track i { background: #d5d5dc; } .panel p { font-size: 13px; margin-top: 8px; max-height: 160px; overflow: hidden; }
+.panel .track { margin: 11px 0 6px; } .panel .track i { height: 8px; } html:not(.night) .ov .track i { background: #d5d5dc; } .panel p { font-size: 13px; margin-top: 8px; max-height: 104px; overflow: hidden; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 .session button { padding: 7px 11px; } .session .actions { gap: 5px; flex: none; } .session > span { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (min-width: 1100px) { .session { flex-wrap: nowrap; } }
 
 /* Commandes et leurs touches */
 kbd { font: 500 12px Geist, 'Segoe UI', sans-serif; border-radius: 7px; padding: 2px 7px; margin-left: 9px; background: color-mix(in srgb, currentColor 16%, transparent); }
+.ov .panel .track { margin: 2px 0 10px; }
+.ov .splits { margin: 0 -9px; } .ov .splits div { display: grid; grid-template-columns: 1fr auto auto 48px; gap: 9px; align-items: center; padding: 4px 9px; border-radius: 11px; font-size: 13px; color: var(--soft); }
+.ov .splits span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ov .splits span:last-child { text-align: right; }
+.ov .splits .done { color: var(--ink); } .ov .splits .now { background: color-mix(in srgb, var(--blue) 26%, transparent); color: var(--ink); font-weight: 600; padding-block: 6px; }
+.ov .splits .end { margin-top: 5px; position: relative; } .ov .splits .end::before { content: ""; position: absolute; inset: -3px 9px auto; border-top: 1px dashed var(--soft); opacity: .6; }
+.ov .splits .gold { padding: 0 7px; }
+.deaths { margin-left: 5px; } .splits small { font-weight: 400; font-size: 12px; }
+.figures { display: flex; gap: 6px; margin: 0 -6px 12px; } .figures div { flex: 1; background: color-mix(in srgb, var(--ink) 8%, transparent); border-radius: 14px; padding: 6px 11px; } .figures b { display: block; font-size: 18px; letter-spacing: -.03em; line-height: 1.25; } .figures small { font-size: 12px; }
+.panel > b + .figures { margin-top: 9px; }

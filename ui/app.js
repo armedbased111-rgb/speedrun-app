@@ -166,7 +166,7 @@ const DETAILS = {
       h('div.cardhead', {}, h('h2', {}, c.name), h('div.actions', {}, btn('Démarrer', () => startRun(c), '.main'), btn('Modifier', () => editCategory(g, c)), remove('category', c.id))),
       h('p.stats', {}, 'Record ', h('b', {}, fmt(c.pb)), ` · ${plural(c.runs, 'run')}, ${plural(c.done, 'terminée')}`,
         c.splits.every(s => s.best != null) && [' · Meilleurs segments cumulés ', h('b', {}, fmt(c.splits.reduce((a, s) => a + s.best, 0)))]),
-      table(['Split', 'Record', 'Meilleur segment'], c.splits.map(s => [s.name, fmt(s.pb), fmt(s.best)])))),
+      table(['Split', 'Record', 'Meilleur segment', 'Morts'], c.splits.map(s => [s.name, fmt(s.pb), fmt(s.best), s.deaths])))),
     btn('+ Nouvelle catégorie', () => editCategory(g, null))]],
   weak: ['À bosser', g => [h('p.hint', {}, 'Ce que tu perds en moyenne par rapport à ton meilleur segment, sur tes 10 derniers passages.'),
     table(['Passage', 'Catégorie', 'Perte moyenne', 'Meilleur', ''], g.weak.map(w => [w.name, w.category, h('b.bad', {}, fmtDelta(w.loss)), fmt(w.best),
