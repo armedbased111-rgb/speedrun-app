@@ -140,7 +140,7 @@ function tile(key, cls, title, big, sub, extra) {
 
 function mosaic(g) {
   const c = category(g), s = live.s?.gameId === g.id && live.s.kind === 'run' && live.s.category === c?.id ? live.s : null;
-  const w = g.weak[0], tr = g.targets.reduce((a, t) => !a || t.tries > a.tries ? t : a, null), last = g.runs[0], today = g.days[0];
+  const w = g.weak[0], tr = g.targets.reduce((a, t) => !a || t.tries > a.tries ? t : a, null), last = g.runs[s && s.status !== 'ready' ? 1 : 0], today = g.days[0];
   const cells = s ? s.splits : c?.splits ?? [], cur = s ? s.splits.findIndex(x => !x.done) : -1;
   return [h('header', {}, icon(g), h('h1', {}, g.name), h('div.actions', {}, viewToggle(), btn('Lancer le jeu', () => call('launch_game', { id: g.id })))),
     catPills(g),
