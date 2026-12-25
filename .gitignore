@@ -2,4 +2,4 @@
 /gen
 *.db
 *.db-*
-/Speedrun.exe
+/*.exe

@@ -2,12 +2,13 @@
 mod db;
 mod engine;
 mod games;
+mod hover;
 
 use engine::{Run, Status};
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, path::Path, sync::{Mutex, OnceLock}, time::{Duration, Instant}};
+use std::{collections::BTreeSet, path::Path, sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex, OnceLock}, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -32,12 +33,18 @@ struct App {
     session: Mutex<Option<Session>>,
     running: Mutex<BTreeSet<i64>>,
     key_errors: Mutex<Vec<String>>,
+    /// Commandes de l'overlay : souris dessus, ou gardées ouvertes par la touche.
+    hover: AtomicBool,
+    pinned: AtomicBool,
+    /// Largeur vraiment occupée dans la fenêtre de l'overlay (le reste est transparent).
+    hot_width: Mutex<f64>,
 }
 
 /// (action, touche par défaut)
-const KEYS: [(&str, &str); 7] = [
+const KEYS: [(&str, &str); 9] = [
     ("split", "Numpad1"), ("death", "Numpad2"), ("undo", "Numpad3"), ("skip", "Numpad4"),
     ("pause", "Numpad5"), ("reset", "Numpad9"), ("overlay", "Numpad0"),
+    ("help", "Numpad7"), ("end", "Control+Numpad9"),
 ];
 
 fn key_of(c: &Connection, action: &str, default: &str) -> String { db::setting(c, &format!("key.{action}"), default) }
@@ -50,7 +57,8 @@ fn snapshot(app: &App) -> Value {
     let Some(s) = guard.as_ref() else { return Value::Null };
     let c = app.db.lock().unwrap();
     let mut v = json!({ "gameId": s.game_id, "corner": db::setting(&c, "corner", "tr"), "game": s.game, "title": s.title, "note": s.note,
-        "overlay": db::setting(&c, "overlay", "mini"), "keyErrors": *app.key_errors.lock().unwrap() });
+        "overlay": db::setting(&c, "overlay", "mini"),
+        "keys": KEYS.iter().map(|(a, d)| (a.to_string(), key_of(&c, a, d).into())).collect::<serde_json::Map<_, _>>(), "keyErrors": *app.key_errors.lock().unwrap() });
     match &s.mode {
         Mode::Run { run, category, .. } => {
             let splits: Vec<Value> = run.splits.iter().enumerate().map(|(i, sp)| json!({
@@ -82,6 +90,15 @@ fn snapshot(app: &App) -> Value {
     v
 }
 
+/// Montre ou cache les commandes. La souris n'atteint l'overlay que lorsqu'elle est posée dessus :
+/// le reste du temps, les clics vont au jeu.
+fn show_commands(h: &AppHandle) {
+    let app = h.state::<App>();
+    let hover = app.hover.load(Relaxed);
+    if let Some(w) = h.get_webview_window("overlay") { let _ = w.set_ignore_cursor_events(!hover); }
+    let _ = h.emit("commands", hover || app.pinned.load(Relaxed));
+}
+
 fn emit(h: &AppHandle) { let _ = h.emit("session", snapshot(&h.state::<App>())); }
 
 fn begin(h: &AppHandle, session: Session) -> Res<()> {
@@ -99,10 +116,10 @@ fn begin(h: &AppHandle, session: Session) -> Res<()> {
     }
     *app.key_errors.lock().unwrap() = errors;
     if let Some(w) = h.get_webview_window("overlay") {
-        let _ = w.set_ignore_cursor_events(true);
         let _ = w.show();
         let _ = w.set_always_on_top(true);
     }
+    show_commands(h);
     emit(h);
     Ok(())
 }
@@ -110,6 +127,11 @@ fn begin(h: &AppHandle, session: Session) -> Res<()> {
 fn act(h: &AppHandle, action: &str) -> Res<()> {
     let t = now(); // pris avant tout verrou : c'est l'instant de l'appui
     let app = h.state::<App>();
+    match action {
+        "help" => { app.pinned.fetch_xor(true, Relaxed); show_commands(h); return Ok(()) }
+        "end" => return finish(h),
+        _ => {}
+    }
     {
         let mut guard = app.session.lock().unwrap();
         let Some(s) = guard.as_mut() else { return Ok(()) };
@@ -203,22 +225,29 @@ async fn start_training(h: AppHandle, target: i64) -> Res<()> {
 #[tauri::command]
 async fn action(h: AppHandle, name: String) -> Res<()> { act(&h, &name) }
 
-#[tauri::command]
-async fn end_session(h: AppHandle) -> Res<()> {
-    act(&h, "reset")?; // enregistre la run en cours
-    *h.state::<App>().session.lock().unwrap() = None;
+fn finish(h: &AppHandle) -> Res<()> {
+    act(h, "reset")?; // enregistre la run en cours
+    let app = h.state::<App>();
+    *app.session.lock().unwrap() = None;
+    app.hover.store(false, Relaxed);
+    app.pinned.store(false, Relaxed);
+    show_commands(h);
     let _ = h.global_shortcut().unregister_all();
     if let Some(w) = h.get_webview_window("overlay") { let _ = w.hide(); }
-    emit(&h);
+    emit(h);
     Ok(())
 }
+
+#[tauri::command]
+async fn end_session(h: AppHandle) -> Res<()> { finish(&h) }
 
 #[tauri::command]
 fn session(app: State<App>) -> Value { snapshot(&app) }
 
 /// L'overlay annonce sa taille, on le recale dans son coin.
 #[tauri::command]
-async fn fit_overlay(h: AppHandle, width: f64, height: f64) -> Res<()> {
+async fn fit_overlay(h: AppHandle, width: f64, height: f64, hot: f64) -> Res<()> {
+    *h.state::<App>().hot_width.lock().unwrap() = hot;
     let w = h.get_webview_window("overlay").ok_or("pas d'overlay")?;
     let corner = db::setting(&h.state::<App>().db.lock().unwrap(), "corner", "tr");
     let m = w.primary_monitor().map_err(e)?.ok_or("pas d'écran")?;
@@ -454,10 +483,14 @@ fn watch(h: AppHandle) {
 
 fn main() {
     now();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|h, _, _| {
+    let mut b = tauri::Builder::default();
+    // Une base de test peut tourner à côté de la vraie app.
+    if std::env::var_os("SPEEDRUN_DATA").is_none() {
+        b = b.plugin(tauri_plugin_single_instance::init(|h, _, _| {
             if let Some(w) = h.get_webview_window("main") { let _ = w.unminimize(); let _ = w.set_focus(); }
-        }))
+        }));
+    }
+    b
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|h, sc, ev| {
             if ev.state() != ShortcutState::Pressed { return; }
@@ -466,18 +499,26 @@ fn main() {
                 let c = app.db.lock().unwrap();
                 KEYS.iter().find(|(a, d)| key_of(&c, a, d).parse::<Shortcut>().is_ok_and(|s| s == *sc)).map(|k| k.0)
             };
-            if let Some(a) = action { if let Err(x) = act(h, a) { let _ = h.emit("problem", x); } }
+            match action {
+                // Finir libère les touches : pas depuis leur propre gestionnaire.
+                Some("end") => { let h = h.clone(); std::thread::spawn(move || if let Err(x) = act(&h, "end") { let _ = h.emit("problem", x); }); }
+                Some(a) => if let Err(x) = act(h, a) { let _ = h.emit("problem", x); },
+                None => {}
+            }
         }).build())
         .setup(|a| {
             let dir = match std::env::var_os("SPEEDRUN_DATA") { Some(d) => d.into(), None => a.path().app_data_dir()? };
             std::fs::create_dir_all(&dir)?;
             let c = db::open(&dir)?;
             if let Err(x) = db::backup(&c, &dir) { eprintln!("sauvegarde impossible : {x}"); }
-            a.manage(App { db: Mutex::new(c), session: Mutex::new(None), running: Mutex::default(), key_errors: Mutex::default() });
+            a.manage(App { db: Mutex::new(c), session: Mutex::new(None), running: Mutex::default(), key_errors: Mutex::default(),
+                hover: AtomicBool::new(false), pinned: AtomicBool::new(false), hot_width: Mutex::new(0.0) });
             // Après `manage` seulement : les pages interrogent la base dès leur ouverture.
             for w in &a.config().app.windows { tauri::WebviewWindowBuilder::from_config(a.handle(), w)?.build()?; }
             let h = a.handle().clone();
             std::thread::spawn(move || watch(h));
+            let h = a.handle().clone();
+            std::thread::spawn(move || hover::watch(h));
             Ok(())
         })
         .on_window_event(|w, ev| {
@@ -492,4 +533,15 @@ fn main() {
             save_category, save_target, delete_run, set_key, set_corner])
         .run(tauri::generate_context!())
         .expect("démarrage impossible");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_keys_are_valid_and_distinct() {
+        let keys: Vec<Shortcut> = KEYS.iter().map(|k| k.1.parse().expect(k.1)).collect();
+        for (i, k) in keys.iter().enumerate() { assert!(!keys[..i].contains(k), "{}", KEYS[i].1); }
+    }
 }

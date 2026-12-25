@@ -1,5 +1,5 @@
 const box = document.getElementById('box');
-let pill, sig = '';
+let pill, sig = '', open = false;
 
 function panel(s) {
   if (s.kind === 'run') {
@@ -11,6 +11,15 @@ function panel(s) {
     h('small', {}, `Cette session ${pct(s.wins, s.tries)} · Depuis le début ${s.all.wins}/${s.all.tries} (${pct(s.all.wins, s.all.tries)})`), s.note && h('p', {}, s.note));
 }
 
+/** Chaque commande avec sa touche. Cliquable quand la souris est sur l'overlay. */
+const menu = s => h('div.panel.menu', {}, [...commands(s), ['overlay', s.overlay === 'full' ? 'Moins de détails' : 'Plus de détails'], ['help', 'Garder / cacher cette liste']].map(([a, label]) =>
+  h('button' + (a === 'split' ? '.main' : ''), { onclick: () => invoke('action', { name: a }) }, h('span', {}, label), h('kbd', {}, keyName(s.keys[a])))));
+
+function fit() {
+  const r = box.getBoundingClientRect(), hot = Math.max(0, ...[...box.children].map(c => c.offsetWidth));
+  invoke('fit_overlay', { width: 320, height: Math.ceil(r.height), hot });
+}
+
 function render(s) {
   live.set(s);
   sig = '';
@@ -18,10 +27,11 @@ function render(s) {
   pill = h('span.pill');
   box.className = s.corner;
   box.replaceChildren(h('div.time', {}, h('b.' + s.status, { 'data-t': '' }), pill));
+  if (open) box.append(menu(s));
   if (s.overlay === 'full') box.append(panel(s));
   if (s.keyErrors.length) box.append(h('div.panel.bad', {}, `Touches prises par une autre app : ${s.keyErrors.join(', ')}`));
   tick();
-  invoke('fit_overlay', { width: 320, height: Math.ceil(box.getBoundingClientRect().height) });
+  fit();
 }
 
 function tick() {
@@ -42,4 +52,5 @@ addEventListener('storage', theme);
 theme();
 setInterval(tick, 50);
 listen('session', ev => render(ev.payload));
+listen('commands', ev => { open = ev.payload; if (live.s) render(live.s); });
 invoke('session').then(render);

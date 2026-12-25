@@ -70,3 +70,18 @@ const live = {
   set(s) { if (s && s === this.s) return; this.s = s; this.at = performance.now(); },
   elapsed() { return this.s ? this.s.elapsed + (this.s.ticking ? performance.now() - this.at : 0) : 0; },
 };
+
+/** « Control+Numpad9 » → « Ctrl Pavé 9 » */
+const NAMES = { Control: 'Ctrl', Shift: 'Maj', Space: 'Espace', Decimal: 'point', Add: '+', Subtract: '−', Multiply: '×', Divide: '/', Enter: 'Entrée',
+  ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Insert: 'Inser', Delete: 'Suppr', Home: 'Début', End: 'Fin', PageUp: 'Page ↑', PageDown: 'Page ↓' };
+const keyName = k => k.split('+').map(p => {
+  const n = p.replace(/^(Key|Digit|Numpad)/, '');
+  return (p.startsWith('Numpad') ? 'Pavé ' : '') + (NAMES[n] ?? n);
+}).join(' ');
+
+/** Les commandes utiles à cet instant : [action, libellé]. Partagé par la barre, le Focus et l'overlay. */
+function commands(s) {
+  const run = s.kind === 'run';
+  return [['split', s.status === 'ready' ? 'Départ' : s.status === 'paused' ? 'Reprendre' : run ? 'Split' : 'Réussi'], ['death', 'Mort'], ['undo', 'Annuler'],
+    run && ['skip', 'Sauter le split'], run && ['pause', 'Pause'], ['reset', 'Remettre à zéro'], ['end', 'Terminer']].filter(Boolean);
+}

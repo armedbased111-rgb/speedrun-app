@@ -103,3 +103,8 @@ body.ov { display: block; background: transparent; overflow: hidden; user-select
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 .session button { padding: 7px 11px; } .session .actions { gap: 5px; flex: none; } .session > span { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (min-width: 1100px) { .session { flex-wrap: nowrap; } }
+
+/* Commandes et leurs touches */
+kbd { font: 500 12px Geist, 'Segoe UI', sans-serif; border-radius: 7px; padding: 2px 7px; margin-left: 9px; background: color-mix(in srgb, currentColor 16%, transparent); }
+.menu { padding: 8px; } .menu button { display: flex; align-items: center; justify-content: space-between; width: 100%; background: none; border-radius: 14px; padding: 7px 8px 7px 12px; }
+.menu button:hover { background: color-mix(in srgb, var(--ink) 12%, transparent); } .menu button.main { background: var(--royal); } .menu button.main:hover { background: #3a58f0; }

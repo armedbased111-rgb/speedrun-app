@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id);
 /** detail : la tuile ouverte · cat : catégorie choisie · from : tuile d'où l'on revient (pour l'animation) */
 const st = { page: 'all', id: null, detail: null, cat: null, from: null, lib: null, game: null, editing: false, focus: false };
 const LABELS = { split: 'Départ / split / réussi', death: 'Mort', undo: 'Annuler le dernier', skip: 'Sauter le split',
-  pause: 'Pause', reset: 'Remettre à zéro', overlay: 'Overlay minimal / complet' };
+  pause: 'Pause', reset: 'Remettre à zéro', overlay: 'Overlay minimal / complet', help: 'Afficher les commandes en jeu', end: 'Terminer la session' };
 
 const night = () => !!localStorage.night;
 const theme = () => setNight(night());
@@ -238,12 +238,9 @@ function notesView(g) {
 }
 
 // ---------- Focus ----------
-const act = (name, label, cls) => btn(label, () => call('action', { name }), cls);
-function controls(s) {
-  const run = s.kind === 'run';
-  return [act('split', s.status === 'ready' ? 'Départ' : s.status === 'paused' ? 'Reprendre' : run ? 'Split' : 'Réussi', '.main'), act('death', 'Mort'), act('undo', 'Annuler'),
-    run && act('pause', 'Pause'), act('reset', 'Remettre à zéro'), btn('Terminer', () => call('end_session'))];
-}
+/** Boutons de session ; la touche est écrite dans le Focus, en infobulle dans la barre où la place manque. */
+const controls = (s, keys) => commands(s).filter(([a]) => keys || a !== 'skip').map(([a, label]) =>
+  h('button' + (a === 'split' ? '.main' : ''), { title: keyName(s.keys[a]), onclick: () => call('action', { name: a }) }, label, keys && h('kbd', {}, keyName(s.keys[a]))));
 function focusView() {
   const on = st.focus && st.page === 'game', g = st.game;
   document.body.classList.toggle('focused', on);
@@ -264,7 +261,7 @@ function focusView() {
   $('focus').replaceChildren(
     h('div.row', {}, h('b', {}, g.name), viewToggle()),
     h('div.mid', {}, h('h2', {}, top), s ? h('div.giant', { 'data-t': '' }) : h('div.giant', {}, big), h('div', {}, under)),
-    h('div', {}, bottom), h('div.dock', {}, s ? controls(s) : c ? [btn('Démarrer', () => startRun(c), '.main'), g.categories.length > 1 && catPills(g)] : btn('Créer une catégorie', () => { st.focus = false; focusView(); editCategory(g, null); }, '.main')));
+    h('div', {}, bottom), h('div.dock', {}, s ? controls(s, true) : c ? [btn('Démarrer', () => startRun(c), '.main'), g.categories.length > 1 && catPills(g)] : btn('Créer une catégorie', () => { st.focus = false; focusView(); editCategory(g, null); }, '.main')));
   tickLive($('focus'));
 }
 
@@ -274,7 +271,7 @@ const pick = (title, key, options) => [h('h2', {}, title), h('div.toggle', {}, o
 
 function settingsView() {
   const keyBtn = k => {
-    const b = btn(k.key.replace('Numpad', 'Pavé '), () => {
+    const b = btn(keyName(k.key), () => {
       b.textContent = 'Appuie sur une touche…';
       const on = async ev => {
         ev.preventDefault();
@@ -282,7 +279,11 @@ function settingsView() {
         removeEventListener('keydown', on, true);
         if (ev.key !== 'Escape') {
           const mods = [ev.ctrlKey && 'Control', ev.altKey && 'Alt', ev.shiftKey && 'Shift'].filter(Boolean);
-          await call('set_key', { action: k.action, key: [...mods, ev.code].join('+') });
+          // Une lettre est lue telle qu'elle est écrite sur le clavier (AZERTY compris), pas par sa position américaine.
+          const code = /^[a-z]$/i.test(ev.key) ? 'Key' + ev.key.toUpperCase() : ev.code;
+          if (/^(Key[A-Z]|Digit\d|Numpad\w+|F\d+|Arrow\w+|Space|Insert|Delete|Home|End|PageUp|PageDown)$/.test(code))
+            await call('set_key', { action: k.action, key: [...mods, code].join('+') });
+          else toast('Touche non prise en charge. Prends une lettre, un chiffre, une touche F ou le pavé numérique.');
         }
         refresh();
       };
