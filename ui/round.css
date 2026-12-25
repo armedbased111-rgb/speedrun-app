@@ -1,0 +1,57 @@
+/* Style « Rond » : mêmes couleurs et même sens que « Cible », en surfaces douces et en Geist.
+   Les crochets deviennent une surface teintée : l'actif reste marqué au même endroit. */
+@font-face { font-family: Geist; src: url(fonts/Geist-Variable.woff2) format('woff2'); font-weight: 100 900; }
+.round { --bg: #f4f4f6; --card: #fff; --fill: #eaeaee; --line: #e6e6ea; --soft: #65656f; --tint: color-mix(in srgb, var(--blue) 11%, transparent); }
+.round.night { --bg: #0b0b0d; --card: #16161a; --fill: #25252b; --line: #26262c; --soft: #a3a3ad; --tint: color-mix(in srgb, var(--blue) 20%, transparent); }
+.round body { font-family: Geist, 'Segoe UI', sans-serif; }
+
+.round button { font-weight: 500; border: 0; border-radius: 999px; background: var(--fill); padding: 8px 16px; transition: background-color .15s, scale .1s; }
+.round button:hover { background: color-mix(in srgb, var(--ink) 9%, var(--fill)); color: var(--ink); }
+.round button:active { scale: .97; }
+.round button.main { background: var(--blue); color: var(--on); }
+.round button.main:hover { background: color-mix(in srgb, var(--ink) 18%, var(--blue)); color: var(--on); }
+.round button.quiet, .round button.link { background: none; }
+.round button.quiet:hover { background: var(--fill); }
+.round button.link { padding: 0; text-decoration: none; font-weight: 600; } .round button.link:hover { color: var(--blue); }
+.round button.key { border-radius: 12px; }
+.round input, .round textarea { background: var(--card); border: 1px solid color-mix(in srgb, var(--soft) 45%, transparent); border-radius: 12px; padding: 9px 13px; }
+.round :is(input, textarea):focus-visible { outline-offset: 0; border-color: transparent; }
+
+.round .aim { isolation: isolate; }
+.round .aim::before { background: var(--tint); border-radius: inherit; z-index: -1; }
+.round .aim.lock::before { animation-name: settle; animation-timing-function: ease-out; }
+@keyframes settle { from { background: color-mix(in srgb, var(--blue) 65%, transparent); } }
+
+.round aside { background: var(--card); border: 0; border-radius: 22px; margin: 12px 0 12px 12px; padding: 12px; }
+.round .item { background: none; border-radius: 13px; padding: 10px 12px; }
+.round .item:hover { background: var(--fill); color: var(--ink); } .round .item.on { color: var(--blue); } .round .item.on:hover { background: none; }
+.round .item em { font-weight: 500; }
+.round :is(img, .noicon) { border-radius: 6px; } .round .noicon { background: var(--fill); color: var(--ink); }
+.round header :is(img, .noicon) { width: 44px; height: 44px; border-radius: 12px; }
+
+.round #view { padding: 28px 32px 56px; }
+.round h1 { font-weight: 600; letter-spacing: -.035em; } .round h2 { font-weight: 600; letter-spacing: -.01em; }
+.round nav { display: inline-flex; gap: 2px; background: var(--fill); border-radius: 999px; padding: 4px; margin: 24px 0 18px; }
+.round nav button { background: none; } .round nav button.on, .round nav button.on:hover { background: var(--card); color: var(--ink); } .round nav button.on::before { content: none; }
+.round .card, .round #view > table { background: var(--card); border: 0; border-radius: 22px; }
+.round .card { padding: 20px 22px; margin-bottom: 14px; }
+.round #view > table { border-collapse: separate; border-spacing: 0; padding: 8px 22px; }
+.round :is(th, td) { padding-block: 9px; } .round tbody tr:last-child td { border-bottom: 0; }
+.round .record { font: 600 54px/1.1 Geist, sans-serif; letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
+.round .record small { font-weight: 400; font-size: 13px; }
+.round .gold { border-radius: 999px; padding: 1px 9px; }
+.round .cand { background: var(--card); border: 0; border-radius: 18px; padding: 14px 16px; margin-bottom: 8px; }
+.round .session { border-radius: 22px; margin: 12px 32px 0; padding: 12px 16px 12px 22px; }
+.round .session .clock { font: 600 28px Geist, sans-serif; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+.round .session button:not(.main) { background: var(--card); }
+.round #toast { border-radius: 999px; padding: 11px 20px; }
+
+.round body.ov { --bg: #0f0f12; } .round:not(.night) body.ov { --bg: #fff; }
+.round .ov #box { border-radius: 20px; padding: 14px 18px; }
+.round .ov #box::before { content: none; }
+.round .ov .clock { font: 600 40px/1.2 Geist, sans-serif; letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
+.round .ov .head, .round .ov .delta, .round .row.cur { font-weight: 600; }
+.round .ov :is(.delta, .t) { font-variant-numeric: tabular-nums; }
+.round .rows { margin: 10px -10px; } .round .row { padding-inline: 10px; border-radius: 11px; }
+.round .ov .note { border-top: 0; background: color-mix(in srgb, var(--ink) 8%, transparent); border-radius: 12px; padding: 9px 12px; margin-top: 10px; }
+@media (prefers-reduced-motion: reduce) { .round * { transition: none !important; } }

@@ -31,9 +31,15 @@ function dur(s) {
   return m < 1 ? '< 1 min' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`;
 }
 
+/** Style choisi (Cible ou Rond), partagé par l'app et l'overlay. */
+function setTheme(night) {
+  const c = document.documentElement.classList;
+  c.toggle('night', night); c.toggle('round', localStorage.look === 'round');
+}
+
 /** Session courante : Rust donne le temps exact, on interpole entre deux événements. */
 const live = {
   s: null, at: 0,
-  set(s) { this.s = s; this.at = performance.now(); },
+  set(s) { if (s && s === this.s) return; this.s = s; this.at = performance.now(); },
   elapsed() { return this.s ? this.s.elapsed + (this.s.ticking ? performance.now() - this.at : 0) : 0; },
 };

@@ -4,7 +4,7 @@ const LABELS = { split: 'Départ / split / réussi', death: 'Mort', undo: 'Annul
   pause: 'Pause', reset: 'Remettre à zéro', overlay: 'Overlay minimal / complet' };
 
 const night = () => !!localStorage.night;
-const theme = () => document.documentElement.classList.toggle('night', night());
+const theme = () => setTheme(night());
 theme();
 
 let toastTimer;
@@ -181,6 +181,9 @@ function notesTab(g) {
 }
 
 // ---------- Réglages ----------
+const pick = (title, key, options) => [h('h2', {}, title), h('div.actions', {}, options.map(([v, l]) =>
+  btn(l, () => { localStorage[key] = v; theme(); refresh(); }, (localStorage[key] || '') === v ? '.main' : '')))];
+
 function settingsView() {
   const keyBtn = k => {
     const b = btn(k.key, () => {
@@ -203,9 +206,8 @@ function settingsView() {
   return [h('h1', {}, 'Réglages'), h('h2', {}, 'Touches'),
     h('p.hint', {}, "Actives seulement pendant une session. Pour le pavé numérique, Verr Num doit être allumé. Clique sur une touche pour la changer, Échap pour annuler."),
     table(['Action', 'Touche'], st.lib.keys.map(k => [LABELS[k.action], keyBtn(k)])),
-    h('h2', {}, "L'app"), btn(night() ? 'Passer en jour' : 'Passer en nuit', () => { localStorage.night = night() ? '' : '1'; theme(); refresh(); }),
-    h('h2', {}, "Fond de l'overlay"), h('div.actions', {}, [['', 'Noir'], ['1', 'Blanc']].map(([v, l]) =>
-      btn(l, () => { localStorage.overlayWhite = v; refresh(); }, (localStorage.overlayWhite || '') === v ? '.main' : ''))),
+    pick('Style', 'look', [['', 'Cible'], ['round', 'Rond']]), pick("Fond de l'app", 'night', [['', 'Blanc'], ['1', 'Noir']]),
+    pick("Fond de l'overlay", 'overlayWhite', [['', 'Noir'], ['1', 'Blanc']]),
     h('h2', {}, "Coin de l'overlay"), h('div.actions', {}, Object.entries(corners).map(([k, l]) =>
       btn(l, async () => { await call('set_corner', { corner: k }); refresh(); }, st.lib.corner === k ? '.main' : ''))),
     st.lib.archived.length > 0 && [h('h2', {}, 'Retirés'), table(['Nom', 'Où', ''], st.lib.archived.map(a => [a.name, a.label,

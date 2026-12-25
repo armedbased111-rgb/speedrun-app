@@ -72,7 +72,7 @@ function tick() {
     liveDelta.className = 'delta bad';
   }
 }
-const theme = () => document.documentElement.classList.toggle('night', !localStorage.overlayWhite);
+const theme = () => { setTheme(!localStorage.overlayWhite); if (live.s) render(live.s); };
 addEventListener('storage', theme);
 theme();
 setInterval(tick, 50);
