@@ -1,0 +1,494 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod db;
+mod engine;
+mod games;
+
+use engine::{Run, Status};
+use rusqlite::{params, Connection};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{collections::BTreeSet, path::Path, sync::{Mutex, OnceLock}, time::{Duration, Instant}};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+type Res<T> = Result<T, String>;
+fn e(x: impl std::fmt::Display) -> String { x.to_string() }
+
+fn now() -> i64 {
+    static T0: OnceLock<Instant> = OnceLock::new();
+    T0.get_or_init(Instant::now).elapsed().as_millis() as i64
+}
+
+struct Training { target: i64, since: Option<i64>, tries: Vec<(i64, bool)>, last: Option<(bool, Option<i64>)>, last_press: i64 }
+
+enum Mode { Run { category: i64, run_id: Option<i64>, run: Run }, Training(Training) }
+
+struct Session { game: String, title: String, note: String, mode: Mode }
+
+/// Ordre des verrous : toujours `session` avant `db`.
+struct App {
+    db: Mutex<Connection>,
+    session: Mutex<Option<Session>>,
+    running: Mutex<BTreeSet<i64>>,
+    key_errors: Mutex<Vec<String>>,
+}
+
+/// (action, touche par défaut)
+const KEYS: [(&str, &str); 7] = [
+    ("split", "Numpad1"), ("death", "Numpad2"), ("undo", "Numpad3"), ("skip", "Numpad4"),
+    ("pause", "Numpad5"), ("reset", "Numpad9"), ("overlay", "Numpad0"),
+];
+
+fn key_of(c: &Connection, action: &str, default: &str) -> String { db::setting(c, &format!("key.{action}"), default) }
+
+// ---------- Session ----------
+
+fn snapshot(app: &App) -> Value {
+    let t = now();
+    let guard = app.session.lock().unwrap();
+    let Some(s) = guard.as_ref() else { return Value::Null };
+    let c = app.db.lock().unwrap();
+    let mut v = json!({ "game": s.game, "title": s.title, "note": s.note,
+        "overlay": db::setting(&c, "overlay", "mini"), "keyErrors": *app.key_errors.lock().unwrap() });
+    match &s.mode {
+        Mode::Run { run, .. } => {
+            let splits: Vec<Value> = run.splits.iter().enumerate().map(|(i, sp)| json!({
+                "name": sp.name, "note": sp.note, "pb": sp.pb, "time": run.times.get(i).copied().flatten(),
+                "done": i < run.times.len(), "delta": run.delta(i), "gold": run.is_gold(i),
+            })).collect();
+            v["kind"] = "run".into();
+            v["status"] = json!(run.status);
+            v["ticking"] = (run.status == Status::Running).into();
+            v["elapsed"] = run.elapsed(t).into();
+            v["deaths"] = run.deaths.into();
+            v["splits"] = splits.into();
+        }
+        Mode::Training(tr) => {
+            let all = db::rows(&c, "SELECT COUNT(*) tries, COALESCE(SUM(success),0) wins,
+                MIN(CASE WHEN success THEN duration_ms END) best FROM attempts WHERE target_id=?1", [tr.target])
+                .ok().and_then(|mut r| r.pop()).unwrap_or(Value::Null);
+            v["kind"] = "training".into();
+            v["status"] = if tr.since.is_some() { "running" } else { "ready" }.into();
+            v["ticking"] = tr.since.is_some().into();
+            v["elapsed"] = tr.since.map_or(tr.last.and_then(|l| l.1).unwrap_or(0), |s| t - s).into();
+            v["all"] = all;
+            v["tries"] = tr.tries.len().into();
+            v["wins"] = tr.tries.iter().filter(|x| x.1).count().into();
+            v["last"] = tr.last.map(|l| l.0).into();
+        }
+    }
+    v
+}
+
+fn emit(h: &AppHandle) { let _ = h.emit("session", snapshot(&h.state::<App>())); }
+
+fn begin(h: &AppHandle, session: Session) -> Res<()> {
+    let app = h.state::<App>();
+    {
+        let mut g = app.session.lock().unwrap();
+        if g.is_some() { return Err("Une session est déjà ouverte : ferme-la d'abord.".into()); }
+        *g = Some(session);
+    }
+    // Les touches ne sont prises que pendant une session : le reste du temps le clavier est libre.
+    let mut errors = vec![];
+    for (a, d) in KEYS {
+        let k = key_of(&app.db.lock().unwrap(), a, d);
+        if h.global_shortcut().register(k.as_str()).is_err() { errors.push(k); }
+    }
+    *app.key_errors.lock().unwrap() = errors;
+    if let Some(w) = h.get_webview_window("overlay") {
+        let _ = w.set_ignore_cursor_events(true);
+        let _ = w.show();
+        let _ = w.set_always_on_top(true);
+    }
+    emit(h);
+    Ok(())
+}
+
+fn act(h: &AppHandle, action: &str) -> Res<()> {
+    let t = now(); // pris avant tout verrou : c'est l'instant de l'appui
+    let app = h.state::<App>();
+    {
+        let mut guard = app.session.lock().unwrap();
+        let Some(s) = guard.as_mut() else { return Ok(()) };
+        let mut c = app.db.lock().unwrap();
+        if action == "overlay" {
+            let next = if db::setting(&c, "overlay", "mini") == "mini" { "full" } else { "mini" };
+            db::set_setting(&c, "overlay", next).map_err(e)?;
+        } else {
+            match &mut s.mode {
+                Mode::Run { category, run_id, run } => {
+                    if action == "reset" {
+                        if run.status != Status::Ready {
+                            db::save_run(&mut c, *run_id, *category, run, t).map_err(e)?;
+                            *run = Run::new(db::load_splits(&c, *category).map_err(e)?);
+                            *run_id = None;
+                        }
+                    } else {
+                        let changed = match action {
+                            "split" => run.split(t),
+                            "skip" => run.skip(),
+                            "undo" => run.undo(),
+                            "pause" => run.pause(t),
+                            "death" => run.death(),
+                            _ => false,
+                        };
+                        if changed { *run_id = Some(db::save_run(&mut c, *run_id, *category, run, t).map_err(e)?); }
+                    }
+                }
+                Mode::Training(tr) => training(tr, action, t, &c).map_err(e)?,
+            }
+        }
+    }
+    emit(h);
+    Ok(())
+}
+
+/// split = lance l'essai, puis « réussi ». death = « mort ». undo = efface le dernier essai de la session.
+fn training(tr: &mut Training, action: &str, t: i64, c: &Connection) -> rusqlite::Result<()> {
+    let result = match action {
+        "split" | "death" if t - tr.last_press < 300 => return Ok(()),
+        "split" if tr.since.is_none() => { tr.since = Some(t); tr.last_press = t; return Ok(()) }
+        "split" => true,
+        "death" => false,
+        "undo" => {
+            if let Some((id, _)) = tr.tries.pop() { c.execute("DELETE FROM attempts WHERE id=?1", [id])?; }
+            tr.last = None;
+            return Ok(());
+        }
+        "reset" | "pause" => { tr.since = None; tr.last = None; return Ok(()) }
+        _ => return Ok(()),
+    };
+    let ms = tr.since.map(|s| t - s);
+    c.execute("INSERT INTO attempts(target_id, at, success, duration_ms) VALUES(?1, unixepoch(), ?2, ?3)",
+        params![tr.target, result, ms])?;
+    tr.tries.push((c.last_insert_rowid(), result));
+    tr.last = Some((result, ms));
+    tr.since = None;
+    tr.last_press = t;
+    Ok(())
+}
+
+#[tauri::command]
+async fn start_run(h: AppHandle, category: i64) -> Res<()> {
+    let s = {
+        let app = h.state::<App>();
+        let c = app.db.lock().unwrap();
+        let (title, game): (String, String) = c.query_row(
+            "SELECT c.name, g.name FROM categories c JOIN games g ON g.id=c.game_id WHERE c.id=?1",
+            [category], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+        let run = Run::new(db::load_splits(&c, category).map_err(e)?);
+        if run.splits.is_empty() { return Err("Ajoute au moins un split.".into()); }
+        Session { game, title, note: String::new(), mode: Mode::Run { category, run_id: None, run } }
+    };
+    begin(&h, s)
+}
+
+#[tauri::command]
+async fn start_training(h: AppHandle, target: i64) -> Res<()> {
+    let s = {
+        let app = h.state::<App>();
+        let c = app.db.lock().unwrap();
+        let (title, note, game) = c.query_row(
+            "SELECT t.name, t.note, g.name FROM targets t JOIN games g ON g.id=t.game_id WHERE t.id=?1",
+            [target], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?;
+        Session { game, title, note, mode: Mode::Training(Training {
+            target, since: None, tries: vec![], last: None, last_press: -1000 }) }
+    };
+    begin(&h, s)
+}
+
+#[tauri::command]
+async fn action(h: AppHandle, name: String) -> Res<()> { act(&h, &name) }
+
+#[tauri::command]
+async fn end_session(h: AppHandle) -> Res<()> {
+    act(&h, "reset")?; // enregistre la run en cours
+    *h.state::<App>().session.lock().unwrap() = None;
+    let _ = h.global_shortcut().unregister_all();
+    if let Some(w) = h.get_webview_window("overlay") { let _ = w.hide(); }
+    emit(&h);
+    Ok(())
+}
+
+#[tauri::command]
+fn session(app: State<App>) -> Value { snapshot(&app) }
+
+/// L'overlay annonce sa taille, on le recale dans son coin.
+#[tauri::command]
+async fn fit_overlay(h: AppHandle, width: f64, height: f64) -> Res<()> {
+    let w = h.get_webview_window("overlay").ok_or("pas d'overlay")?;
+    let corner = db::setting(&h.state::<App>().db.lock().unwrap(), "corner", "tr");
+    let m = w.primary_monitor().map_err(e)?.ok_or("pas d'écran")?;
+    let k = m.scale_factor();
+    let (pw, ph, pad) = ((width * k) as i32, (height * k) as i32, (16.0 * k) as i32);
+    w.set_size(LogicalSize::new(width, height)).map_err(e)?;
+    let x = if corner.ends_with('r') { m.size().width as i32 - pw - pad } else { pad };
+    let y = if corner.starts_with('b') { m.size().height as i32 - ph - pad } else { pad };
+    w.set_position(PhysicalPosition::new(m.position().x + x, m.position().y + y)).map_err(e)
+}
+
+// ---------- Bibliothèque ----------
+
+#[tauri::command]
+async fn pick_exe(h: AppHandle) -> Option<games::Candidate> {
+    let f = h.dialog().file().add_filter("Jeu", &["exe"]).blocking_pick_file()?;
+    Some(games::candidate(&f.into_path().ok()?))
+}
+
+#[tauri::command]
+async fn pick_folder(h: AppHandle) -> Option<Vec<games::Candidate>> {
+    let f = h.dialog().file().blocking_pick_folder()?;
+    Some(games::scan(&f.into_path().ok()?))
+}
+
+#[tauri::command]
+async fn add_game(app: State<'_, App>, exe: String, name: String) -> Res<i64> {
+    let exe = exe.replace('/', "\\"); // la détection compare avec les chemins de Windows
+    if !Path::new(&exe).is_file() { return Err("Cet exe n'existe pas.".into()); }
+    let icon = games::icon(&exe);
+    let c = app.db.lock().unwrap();
+    c.execute("INSERT INTO games(name, exe, icon) VALUES(?1,?2,?3)", params![name.trim(), exe, icon]).map_err(e)?;
+    Ok(c.last_insert_rowid())
+}
+
+#[tauri::command]
+fn update_game(app: State<App>, id: i64, name: String, args: String, notes: String) -> Res<()> {
+    app.db.lock().unwrap().execute("UPDATE games SET name=?2, args=?3, notes=?4 WHERE id=?1",
+        params![id, name.trim(), args.trim(), notes]).map_err(e)?;
+    Ok(())
+}
+
+/// Retirer ne détruit rien : c'est restaurable depuis les réglages.
+#[tauri::command]
+fn archive(app: State<App>, kind: String, id: i64, archived: bool) -> Res<()> {
+    let table = match kind.as_str() { "game" => "games", "category" => "categories", "target" => "targets", _ => return Err("type inconnu".into()) };
+    app.db.lock().unwrap().execute(&format!("UPDATE {table} SET archived=?2 WHERE id=?1"), params![id, archived]).map_err(e)?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn launch_game(app: State<'_, App>, id: i64) -> Res<()> {
+    let (exe, args): (String, String) = {
+        let c = app.db.lock().unwrap();
+        c.execute("UPDATE games SET launched_at=unixepoch() WHERE id=?1", [id]).map_err(e)?;
+        c.query_row("SELECT exe, args FROM games WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?
+    };
+    games::launch(&exe, &args)
+}
+
+#[tauri::command]
+fn library(app: State<App>) -> Res<Value> {
+    let running = app.running.lock().unwrap().clone();
+    let c = app.db.lock().unwrap();
+    let archived = db::rows(&c, "SELECT 'game' kind, id, name, 'jeu' label FROM games WHERE archived=1
+        UNION ALL SELECT 'category', c.id, c.name, g.name FROM categories c JOIN games g ON g.id=c.game_id WHERE c.archived=1
+        UNION ALL SELECT 'target', t.id, t.name, g.name FROM targets t JOIN games g ON g.id=t.game_id WHERE t.archived=1", []).map_err(e)?;
+    let keys: Vec<Value> = KEYS.iter().map(|(a, d)| json!({ "action": a, "key": key_of(&c, a, d) })).collect();
+    Ok(json!({
+        "games": db::rows(&c, "SELECT id, name, icon FROM games WHERE archived=0 ORDER BY name COLLATE NOCASE", []).map_err(e)?,
+        "archived": archived, "running": running, "keys": keys, "corner": db::setting(&c, "corner", "tr"),
+    }))
+}
+
+#[tauri::command]
+fn game(app: State<App>, id: i64) -> Res<Value> {
+    let c = app.db.lock().unwrap();
+    let q = |sql: &str| db::rows(&c, sql, [id]).map_err(e);
+    let mut g = q("SELECT id, name, exe, args, icon, notes,
+        (SELECT COALESCE(SUM(seconds),0) FROM playtime WHERE game_id=games.id) seconds FROM games WHERE id=?1")?
+        .pop().ok_or("jeu introuvable")?;
+    let mut cats = q("SELECT c.id, c.name, (SELECT MIN(total_ms) FROM runs WHERE category_id=c.id) pb,
+        (SELECT COUNT(*) FROM runs WHERE category_id=c.id) runs,
+        (SELECT COUNT(total_ms) FROM runs WHERE category_id=c.id) done
+        FROM categories c WHERE c.game_id=?1 AND c.archived=0 ORDER BY c.id")?;
+    for cat in &mut cats {
+        let cid = cat["id"].as_i64().unwrap_or(0);
+        let sp = db::load_splits(&c, cid).map_err(e)?;
+        cat["splits"] = sp.iter().map(|s| json!({ "id": s.id, "name": s.name, "note": s.note, "pb": s.pb, "best": s.best })).collect::<Vec<_>>().into();
+    }
+    g["categories"] = cats.into();
+    g["runs"] = q("SELECT r.id, c.name category, datetime(r.started_at,'unixepoch','localtime') at, r.total_ms, r.elapsed_ms, r.deaths,
+        (SELECT name FROM run_splits WHERE run_id=r.id ORDER BY pos DESC LIMIT 1) last,
+        r.total_ms IS NOT NULL AND r.total_ms=(SELECT MIN(total_ms) FROM runs WHERE category_id=c.id) pb
+        FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=?1 AND c.archived=0 ORDER BY r.id DESC LIMIT 100")?.into();
+    g["targets"] = q("SELECT t.id, t.name, t.note, COUNT(a.id) tries, COALESCE(SUM(a.success),0) wins,
+        MIN(CASE WHEN a.success THEN a.duration_ms END) best,
+        (SELECT COUNT(*) FROM (SELECT success FROM attempts WHERE target_id=t.id ORDER BY id DESC LIMIT 20) WHERE success) recent_wins,
+        MIN(COUNT(a.id), 20) recent
+        FROM targets t LEFT JOIN attempts a ON a.target_id=t.id WHERE t.game_id=?1 AND t.archived=0 GROUP BY t.id ORDER BY t.id")?.into();
+    g["weak"] = q(db::WEAK)?.into();
+    g["days"] = q(db::DAYS)?.into();
+    Ok(g)
+}
+
+#[tauri::command]
+fn overview(app: State<App>) -> Res<Value> {
+    let c = app.db.lock().unwrap();
+    let games = db::rows(&c, "SELECT g.id, g.name, g.icon,
+        (SELECT COALESCE(SUM(seconds),0) FROM playtime WHERE game_id=g.id) seconds,
+        (SELECT COUNT(*) FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=g.id) runs,
+        (SELECT COUNT(r.total_ms) FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=g.id) done,
+        (SELECT COUNT(*) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id) tries,
+        (SELECT COALESCE(SUM(a.success),0) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id) wins
+        FROM games g WHERE g.archived=0 ORDER BY seconds DESC, g.name", []).map_err(e)?;
+    Ok(json!({ "games": games, "days": db::rows(&c, db::DAYS, [None::<i64>]).map_err(e)? }))
+}
+
+#[derive(Deserialize)]
+struct SplitIn { id: Option<i64>, name: String, note: String }
+
+#[tauri::command]
+fn save_category(app: State<App>, id: Option<i64>, game: i64, name: String, splits: Vec<SplitIn>) -> Res<i64> {
+    if let (Some(id), Some(Session { mode: Mode::Run { category, .. }, .. })) = (id, app.session.lock().unwrap().as_ref()) {
+        if *category == id { return Err("Ferme la session avant de modifier ses splits.".into()); }
+    }
+    let splits: Vec<_> = splits.into_iter().map(|s| (s.id, s.name.trim().to_string(), s.note)).filter(|s| !s.1.is_empty()).collect();
+    if name.trim().is_empty() || splits.is_empty() { return Err("Il faut un nom et au moins un split.".into()); }
+    let mut c = app.db.lock().unwrap();
+    let tx = c.transaction().map_err(e)?;
+    let id = match id {
+        Some(id) => { tx.execute("UPDATE categories SET name=?2 WHERE id=?1", params![id, name.trim()]).map_err(e)?; id }
+        None => { tx.execute("INSERT INTO categories(game_id,name) VALUES(?1,?2)", params![game, name.trim()]).map_err(e)?; tx.last_insert_rowid() }
+    };
+    db::save_splits(&tx, id, &splits).map_err(e)?;
+    tx.commit().map_err(e)?;
+    Ok(id)
+}
+
+/// Sans id : retrouve la cible du même nom, ou la crée.
+#[tauri::command]
+fn save_target(app: State<App>, id: Option<i64>, game: i64, name: String, note: String) -> Res<i64> {
+    let name = name.trim();
+    if name.is_empty() { return Err("Il faut un nom.".into()); }
+    let c = app.db.lock().unwrap();
+    if let Some(id) = id {
+        c.execute("UPDATE targets SET name=?2, note=?3 WHERE id=?1", params![id, name, note]).map_err(e)?;
+        return Ok(id);
+    }
+    if let Ok(id) = c.query_row("SELECT id FROM targets WHERE game_id=?1 AND name=?2", params![game, name], |r| r.get(0)) {
+        c.execute("UPDATE targets SET archived=0 WHERE id=?1", [id]).map_err(e)?;
+        return Ok(id);
+    }
+    c.execute("INSERT INTO targets(game_id,name,note) VALUES(?1,?2,?3)", params![game, name, note]).map_err(e)?;
+    Ok(c.last_insert_rowid())
+}
+
+#[tauri::command]
+fn delete_run(app: State<App>, id: i64) -> Res<()> {
+    if let Some(Session { mode: Mode::Run { run_id: Some(r), .. }, .. }) = app.session.lock().unwrap().as_ref() {
+        if *r == id { return Err("Cette run est en cours.".into()); }
+    }
+    app.db.lock().unwrap().execute("DELETE FROM runs WHERE id=?1", [id]).map_err(e)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn set_key(app: State<App>, action: String, key: String) -> Res<()> {
+    if app.session.lock().unwrap().is_some() { return Err("Ferme la session avant de changer les touches.".into()); }
+    let new: Shortcut = key.parse().map_err(|_| format!("Touche non prise en charge : {key}"))?;
+    let c = app.db.lock().unwrap();
+    for (a, d) in KEYS {
+        if a != action && key_of(&c, a, d).parse::<Shortcut>().is_ok_and(|s| s == new) { return Err("Touche déjà utilisée.".into()); }
+    }
+    if !KEYS.iter().any(|k| k.0 == action) { return Err("action inconnue".into()); }
+    db::set_setting(&c, &format!("key.{action}"), &key).map_err(e)
+}
+
+#[tauri::command]
+fn set_corner(h: AppHandle, corner: String) -> Res<()> {
+    if !["tl", "tr", "bl", "br"].contains(&corner.as_str()) { return Err("coin inconnu".into()); }
+    db::set_setting(&h.state::<App>().db.lock().unwrap(), "corner", &corner).map_err(e)?;
+    emit(&h);
+    Ok(())
+}
+
+// ---------- Détection des jeux lancés ----------
+
+fn watch(h: AppHandle) {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let Ok(mut sys) = System::new() else { return };
+    let mut last = Instant::now();
+    let mut watched: Vec<games::Watched> = vec![];
+    loop {
+        std::thread::sleep(Duration::from_secs(5));
+        let app = h.state::<App>();
+        // Triés par dernier lancement : deux jeux sur le même exe (émulateur) → le dernier lancé gagne.
+        let list: Vec<(i64, String)> = {
+            let c = app.db.lock().unwrap();
+            let r = c.prepare("SELECT id, exe FROM games WHERE archived=0 ORDER BY launched_at DESC, id")
+                .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect());
+            r.unwrap_or_default()
+        };
+        if !list.iter().map(|g| (g.0, g.1.to_lowercase())).eq(watched.iter().map(|w| (w.id, w.exe().to_string()))) {
+            watched = list.iter().map(|g| games::Watched::new(g.0, &g.1)).collect();
+        }
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet));
+        let procs: Vec<(Option<String>, String)> = sys.processes().values().map(|p| (
+            p.exe().map(|x| x.to_string_lossy().to_lowercase()).filter(|x| !x.is_empty()),
+            p.name().to_string_lossy().to_lowercase(),
+        )).collect();
+        let mut found: Vec<&games::Watched> = vec![];
+        for w in &watched {
+            if procs.iter().any(|(p, n)| w.matches(p.as_deref(), n)) && !found.iter().any(|f| f.same_exe(w)) { found.push(w); }
+        }
+        let ids: BTreeSet<i64> = found.iter().map(|w| w.id).collect();
+        // Plafonné : une mise en veille du PC ne compte pas comme du jeu.
+        let secs = last.elapsed().as_secs_f64().round().min(15.0) as i64;
+        last = Instant::now();
+        {
+            let c = app.db.lock().unwrap();
+            for id in &ids { let _ = db::add_playtime(&c, *id, secs); }
+        }
+        let mut cur = app.running.lock().unwrap();
+        if *cur != ids {
+            let started: Vec<i64> = ids.difference(&cur).copied().collect();
+            *cur = ids.clone();
+            drop(cur);
+            let _ = h.emit("running", json!({ "running": ids, "started": started }));
+        }
+    }
+}
+
+fn main() {
+    now();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|h, _, _| {
+            if let Some(w) = h.get_webview_window("main") { let _ = w.unminimize(); let _ = w.set_focus(); }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|h, sc, ev| {
+            if ev.state() != ShortcutState::Pressed { return; }
+            let action = {
+                let app = h.state::<App>();
+                let c = app.db.lock().unwrap();
+                KEYS.iter().find(|(a, d)| key_of(&c, a, d).parse::<Shortcut>().is_ok_and(|s| s == *sc)).map(|k| k.0)
+            };
+            if let Some(a) = action { if let Err(x) = act(h, a) { let _ = h.emit("problem", x); } }
+        }).build())
+        .setup(|a| {
+            let dir = match std::env::var_os("SPEEDRUN_DATA") { Some(d) => d.into(), None => a.path().app_data_dir()? };
+            std::fs::create_dir_all(&dir)?;
+            let c = db::open(&dir)?;
+            if let Err(x) = db::backup(&c, &dir) { eprintln!("sauvegarde impossible : {x}"); }
+            a.manage(App { db: Mutex::new(c), session: Mutex::new(None), running: Mutex::default(), key_errors: Mutex::default() });
+            // Après `manage` seulement : les pages interrogent la base dès leur ouverture.
+            for w in &a.config().app.windows { tauri::WebviewWindowBuilder::from_config(a.handle(), w)?.build()?; }
+            let h = a.handle().clone();
+            std::thread::spawn(move || watch(h));
+            Ok(())
+        })
+        .on_window_event(|w, ev| {
+            // Fermer la fenêtre principale ferme aussi l'overlay.
+            if w.label() == "main" && matches!(ev, WindowEvent::CloseRequested { .. }) {
+                let _ = act(w.app_handle(), "reset");
+                w.app_handle().exit(0);
+            }
+        })
+        .invoke_handler(tauri::generate_handler![start_run, start_training, action, end_session, session, fit_overlay,
+            pick_exe, pick_folder, add_game, update_game, archive, launch_game, library, game, overview,
+            save_category, save_target, delete_run, set_key, set_corner])
+        .run(tauri::generate_context!())
+        .expect("démarrage impossible");
+}

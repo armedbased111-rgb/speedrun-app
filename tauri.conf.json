@@ -1,0 +1,15 @@
+{
+  "productName": "Speedrun",
+  "version": "0.1.0",
+  "identifier": "local.speedrun.app",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      { "create": false, "label": "main", "title": "Speedrun", "url": "index.html", "width": 1180, "height": 760, "minWidth": 860, "minHeight": 560, "backgroundColor": "#0a0b0f" },
+      { "create": false, "label": "overlay", "title": "Speedrun overlay", "url": "overlay.html", "width": 320, "height": 120, "visible": false, "transparent": true, "decorations": false, "shadow": false, "alwaysOnTop": true, "skipTaskbar": true, "resizable": false, "focus": false, "focusable": false }
+    ],
+    "security": { "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost" }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}

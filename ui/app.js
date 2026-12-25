@@ -1,0 +1,241 @@
+const $ = id => document.getElementById(id);
+const st = { page: 'all', id: null, tab: 'runs', lib: null, editing: false };
+const LABELS = { split: 'Départ / split / réussi', death: 'Mort', undo: 'Annuler le dernier', skip: 'Sauter le split',
+  pause: 'Pause', reset: 'Remettre à zéro', overlay: 'Overlay minimal / complet' };
+
+const night = () => !!localStorage.night;
+const theme = () => document.documentElement.classList.toggle('night', night());
+theme();
+
+let toastTimer;
+function toast(msg) {
+  $('toast').textContent = msg; $('toast').className = 'on';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').className = '', 5000);
+}
+/** Appelle Rust ; une erreur s'affiche et rend undefined. */
+async function call(cmd, args) {
+  try { const r = await invoke(cmd, args); return r === null ? true : r; } catch (x) { toast(String(x)); }
+}
+const btn = (label, onclick, cls = '') => h('button' + cls, { onclick }, label);
+/** Deux clics pour les actions qui retirent quelque chose. */
+function sure(label, fn) {
+  const b = btn(label, () => {
+    if (b.dataset.armed) return fn();
+    b.dataset.armed = 1; b.textContent = 'Sûr ?';
+    setTimeout(() => { delete b.dataset.armed; b.textContent = label; }, 3000);
+  }, '.quiet');
+  return b;
+}
+const table = (heads, rows, empty) => rows.length
+  ? h('table', {}, h('thead', {}, h('tr', {}, heads.map(x => h('th', {}, x)))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c ?? '–'))))))
+  : h('p.empty', {}, empty);
+const field = (label, input) => h('label.field', {}, h('span', {}, label), input);
+const icon = g => g.icon ? h('img', { src: g.icon, alt: '' }) : h('i.noicon', {}, g.name[0]);
+
+function go(page, id = null, tab = 'runs') { Object.assign(st, { page, id, tab, editing: false }); refresh(); }
+
+let turn = 0;
+async function refresh() {
+  const mine = ++turn;
+  const lib = await call('library');
+  if (!lib || mine !== turn) return;
+  st.lib = lib;
+  side();
+  const v = st.page === 'game' ? await gameView() : st.page === 'add' ? addView() : st.page === 'settings' ? settingsView() : await allView();
+  if (v && mine === turn) $('view').replaceChildren(...[v].flat(Infinity).filter(Boolean));
+}
+
+function side() {
+  const item = (on, fn, ...k) => h('button.item' + (on ? '.on.aim' : ''), { onclick: fn }, ...k);
+  $('side').replaceChildren(
+    item(st.page === 'all', () => go('all'), 'Tous les jeux'),
+    h('div.games', {}, st.lib.games.map(g => item(st.page === 'game' && st.id === g.id, () => go('game', g.id), icon(g),
+      h('span', {}, g.name), st.lib.running.includes(g.id) && h('em', {}, 'en jeu')))),
+    item(st.page === 'add', () => go('add'), '+ Ajouter un jeu'),
+    item(st.page === 'settings', () => go('settings'), 'Réglages'));
+}
+
+// ---------- Tous les jeux ----------
+const dayTable = (days, withGame) => table(
+  ['Jour', ...(withGame ? ['Jeu'] : []), 'Temps de jeu', 'Runs', 'Terminées', 'Essais', 'Réussis'],
+  days.map(d => [new Date(d.day + 'T12:00').toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }),
+    ...(withGame ? [d.game] : []), dur(d.seconds), d.runs || '–', d.done || '–', d.tries || '–', d.tries ? `${d.wins} (${pct(d.wins, d.tries)})` : '–']),
+  'Rien encore. Les jours se remplissent dès que tu joues, fais une run ou un essai.');
+
+async function allView() {
+  const o = await call('overview');
+  if (!o) return;
+  if (!o.games.length) return h('div.start', {}, h('h1', {}, 'Ajoute ton premier jeu'),
+    h('p', {}, 'Choisis son exe, ou son dossier si tu ne sais pas quel exe prendre.'), btn('Ajouter un jeu', () => go('add'), '.main'));
+  return [h('h1', {}, 'Tous les jeux'),
+    table(['Jeu', 'Temps de jeu', 'Runs', 'Terminées', 'Essais', 'Réussis'], o.games.map(g => [
+      h('button.link', { onclick: () => go('game', g.id) }, g.name), dur(g.seconds), g.runs, g.done, g.tries, pct(g.wins, g.tries)])),
+    h('h2', {}, 'Jour par jour'), dayTable(o.days, true)];
+}
+
+// ---------- Ajout ----------
+function addView() {
+  const list = h('div.cands');
+  const show = cs => list.replaceChildren(...(cs.length ? cs.map(c => {
+    const name = h('input', { value: c.name, ariaLabel: 'Nom du jeu' });
+    return h('div.cand', {}, h('div', {}, name, h('small', {}, `${c.path} · ${Math.max(1, Math.round(c.size / 1e6))} Mo`)),
+      btn('Ajouter', async () => {
+        if (!name.value.trim()) return toast('Donne un nom au jeu.');
+        const id = await call('add_game', { exe: c.path, name: name.value });
+        if (id) go('game', id);
+      }, '.main'));
+  }) : [h('p.empty', {}, 'Aucun exe trouvé dans ce dossier.')]));
+  const pick = async cmd => { const r = await call(cmd); if (r && r !== true) show([r].flat()); };
+  return [h('h1', {}, 'Ajouter un jeu'), h('div.actions', {}, btn('Choisir un exe', () => pick('pick_exe'), '.main'), btn('Choisir un dossier', () => pick('pick_folder'))),
+    h('p.hint', {}, 'Avec un dossier, les exe sont triés du plus gros au plus petit : le jeu est presque toujours en haut. Pour un émulateur, choisis son exe et donne le nom du jeu.'), list];
+}
+
+// ---------- Un jeu ----------
+async function gameView() {
+  const g = await call('game', { id: st.id });
+  if (!g) return;
+  const tab = (id, label) => h('button' + (st.tab === id ? '.on.aim' : ''), { onclick: () => { st.tab = id; st.editing = false; refresh(); } }, label);
+  const body = { runs: runsTab, train: trainTab, days: g => dayTable(g.days, false), notes: notesTab }[st.tab](g);
+  return [h('header', {}, icon(g), h('div', {}, h('h1', {}, g.name), h('p', {}, `Temps de jeu : ${dur(g.seconds)}`)),
+    btn('Lancer le jeu', () => call('launch_game', { id: g.id }), '.main')),
+    h('nav', {}, tab('runs', 'Runs'), tab('train', 'Entraînement'), tab('days', 'Progression'), tab('notes', 'Notes et options')), body];
+}
+
+function runsTab(g) {
+  const cats = g.categories.map(c => h('section.card', {},
+    h('div.cardhead', {}, h('h2', {}, c.name), h('div.actions', {},
+      btn('Démarrer une session', () => call('start_run', { category: c.id }), '.main'),
+      btn('Modifier', () => editCategory(g, c)), sure('Retirer', async () => { await call('archive', { kind: 'category', id: c.id, archived: true }); refresh(); }))),
+    h('p.record', {}, fmt(c.pb), h('small', {}, 'record')),
+    h('p.stats', {}, `${c.runs} run${c.runs > 1 ? 's' : ''}, ${c.done} terminée${c.done > 1 ? 's' : ''}`,
+      c.splits.every(s => s.best != null) && [' · Meilleurs segments cumulés ', h('b', {}, fmt(c.splits.reduce((a, s) => a + s.best, 0)))]),
+    table(['Split', 'Record', 'Meilleur segment'], c.splits.map(s => [s.name, fmt(s.pb), fmt(s.best)]))));
+  return [
+    g.weak.length > 0 && h('section.card', {}, h('h2', {}, 'À bosser'),
+      h('p.hint', {}, 'Ce que tu perds en moyenne par rapport à ton meilleur segment, sur tes 10 derniers passages.'),
+      table(['Passage', 'Catégorie', 'Perte moyenne', ''], g.weak.map(w => [w.name, w.category, h('b.bad', {}, fmtDelta(w.loss)),
+        btn("S'entraîner", async () => { const id = await call('save_target', { id: null, game: g.id, name: w.name, note: '' }); if (id) { st.tab = 'train'; refresh(); } })]))),
+    !cats.length && h('p.empty', {}, 'Aucune catégorie. Crée la première : any%, tous les boss, un seul boss…'),
+    cats, btn('+ Nouvelle catégorie', () => editCategory(g, null)),
+    g.runs.length > 0 && h('h2', {}, 'Historique'),
+    g.runs.length > 0 && table(['Date', 'Catégorie', 'Temps', 'Morts', 'Arrivée à', ''], g.runs.map(r => [
+      r.at.slice(0, 16), r.category, r.total_ms != null ? h('b' + (r.pb ? '.gold' : ''), {}, fmt(r.total_ms) + (r.pb ? ' record' : '')) : `abandon à ${fmt(r.elapsed_ms, 0)}`,
+      r.deaths, r.last, sure('Supprimer', async () => { await call('delete_run', { id: r.id }); refresh(); })]))];
+}
+
+function editCategory(g, c) {
+  st.editing = true;
+  const name = h('input', { value: c?.name ?? '', placeholder: 'any%, tous les boss…' });
+  const rows = h('div.splits');
+  const add = (s = { id: null, name: '', note: '' }, focus) => {
+    const n = h('input', { value: s.name, placeholder: 'Nom du split' });
+    const r = h('div.split', {}, n, h('input', { value: s.note, placeholder: 'Note affichée en jeu (facultatif)' }),
+      btn('↑', () => r.previousSibling && r.previousSibling.before(r), '.quiet'), btn('↓', () => r.nextSibling && r.nextSibling.after(r), '.quiet'),
+      btn('✕', () => r.remove(), '.quiet'));
+    r.split = s.id;
+    n.onkeydown = ev => { if (ev.key === 'Enter') add(undefined, true); };
+    rows.append(r); if (focus) n.focus();
+  };
+  (c?.splits ?? [undefined]).forEach(s => add(s));
+  $('view').replaceChildren(h('h1', {}, c ? `Modifier ${c.name}` : 'Nouvelle catégorie'), field('Nom', name),
+    h('h2', {}, 'Splits, dans l’ordre'), h('p.hint', {}, 'Entrée ajoute une ligne. Le dernier split arrête le chrono.'), rows,
+    h('div.actions', {}, btn('+ Split', () => add(undefined, true)), btn('Enregistrer', async () => {
+      const splits = [...rows.children].map(r => ({ id: r.split, name: r.children[0].value, note: r.children[1].value }));
+      if (await call('save_category', { id: c?.id ?? null, game: g.id, name: name.value, splits })) { st.editing = false; refresh(); }
+    }, '.main'), btn('Annuler', () => { st.editing = false; refresh(); })));
+  name.focus();
+}
+
+function trainTab(g) {
+  return [!g.targets.length && h('p.empty', {}, 'Rien à travailler pour le moment. Ajoute un boss ou un passage.'),
+    g.targets.map(t => h('section.card', {},
+      h('div.cardhead', {}, h('h2', {}, t.name), h('div.actions', {},
+        btn("Démarrer l'entraînement", () => call('start_training', { target: t.id }), '.main'), btn('Modifier', () => editTarget(g, t)),
+        sure('Retirer', async () => { await call('archive', { kind: 'target', id: t.id, archived: true }); refresh(); }))),
+      h('p.stats', {}, `${t.tries} essai${t.tries > 1 ? 's' : ''} · Réussite `, h('b', {}, pct(t.wins, t.tries)),
+        t.recent > 0 && [` · Sur les ${t.recent} derniers `, h('b', {}, pct(t.recent_wins, t.recent))], ' · Meilleur temps ', h('b', {}, fmt(t.best))),
+      t.note && h('p.note', {}, t.note))),
+    btn('+ Boss ou passage', () => editTarget(g, null))];
+}
+
+function editTarget(g, t) {
+  st.editing = true;
+  const name = h('input', { value: t?.name ?? '', placeholder: 'Nom du boss ou du passage' });
+  const note = h('textarea', { value: t?.note ?? '', rows: 5, placeholder: 'Patterns, fenêtres, build… affiché dans l’overlay complet' });
+  $('view').replaceChildren(h('h1', {}, t ? `Modifier ${t.name}` : 'Nouveau boss ou passage'), field('Nom', name), field('Note', note),
+    h('div.actions', {}, btn('Enregistrer', async () => {
+      if (await call('save_target', { id: t?.id ?? null, game: g.id, name: name.value, note: note.value })) { st.editing = false; refresh(); }
+    }, '.main'), btn('Annuler', () => { st.editing = false; refresh(); })));
+  name.focus();
+}
+
+function notesTab(g) {
+  st.editing = true; // une session en fond ne doit pas effacer la saisie
+  const notes = h('textarea', { value: g.notes, rows: 14, placeholder: 'Routes, stratégies, builds, liens vidéo…' });
+  const name = h('input', { value: g.name }), args = h('input', { value: g.args, placeholder: 'vide dans la plupart des cas' });
+  return [field('Notes', notes), field('Nom du jeu', name), field("Arguments de lancement (utile pour un émulateur)", args), h('p.hint', {}, g.exe),
+    h('div.actions', {}, btn('Enregistrer', async () => {
+      if (!name.value.trim()) return toast('Donne un nom au jeu.');
+      if (await call('update_game', { id: g.id, name: name.value, args: args.value, notes: notes.value })) { toast('Enregistré.'); refresh(); }
+    }, '.main'), sure('Retirer ce jeu', async () => { await call('archive', { kind: 'game', id: g.id, archived: true }); go('all'); }))];
+}
+
+// ---------- Réglages ----------
+function settingsView() {
+  const keyBtn = k => {
+    const b = btn(k.key, () => {
+      b.textContent = 'Appuie sur une touche…';
+      const on = async ev => {
+        ev.preventDefault();
+        if (['Control', 'Shift', 'Alt', 'Meta'].includes(ev.key)) return;
+        removeEventListener('keydown', on, true);
+        if (ev.key !== 'Escape') {
+          const mods = [ev.ctrlKey && 'Control', ev.altKey && 'Alt', ev.shiftKey && 'Shift'].filter(Boolean);
+          await call('set_key', { action: k.action, key: [...mods, ev.code].join('+') });
+        }
+        refresh();
+      };
+      addEventListener('keydown', on, true);
+    }, '.key');
+    return b;
+  };
+  const corners = { tl: 'Haut gauche', tr: 'Haut droite', bl: 'Bas gauche', br: 'Bas droite' };
+  return [h('h1', {}, 'Réglages'), h('h2', {}, 'Touches'),
+    h('p.hint', {}, "Actives seulement pendant une session. Pour le pavé numérique, Verr Num doit être allumé. Clique sur une touche pour la changer, Échap pour annuler."),
+    table(['Action', 'Touche'], st.lib.keys.map(k => [LABELS[k.action], keyBtn(k)])),
+    h('h2', {}, "L'app"), btn(night() ? 'Passer en jour' : 'Passer en nuit', () => { localStorage.night = night() ? '' : '1'; theme(); refresh(); }),
+    h('h2', {}, "Fond de l'overlay"), h('div.actions', {}, [['', 'Noir'], ['1', 'Blanc']].map(([v, l]) =>
+      btn(l, () => { localStorage.overlayWhite = v; refresh(); }, (localStorage.overlayWhite || '') === v ? '.main' : ''))),
+    h('h2', {}, "Coin de l'overlay"), h('div.actions', {}, Object.entries(corners).map(([k, l]) =>
+      btn(l, async () => { await call('set_corner', { corner: k }); refresh(); }, st.lib.corner === k ? '.main' : ''))),
+    st.lib.archived.length > 0 && [h('h2', {}, 'Retirés'), table(['Nom', 'Où', ''], st.lib.archived.map(a => [a.name, a.label,
+      btn('Remettre', async () => { await call('archive', { kind: a.kind, id: a.id, archived: false }); refresh(); })]))]];
+}
+
+// ---------- Session en cours ----------
+let clock;
+function bar(s) {
+  live.set(s);
+  if (!s) { clock = null; $('bar').replaceChildren(); return; }
+  clock = h('b.clock');
+  const a = (n, l) => btn(l, () => call('action', { name: n }));
+  const run = s.kind === 'run';
+  $('bar').replaceChildren(h('div.session.aim', {}, h('span', {}, `${s.game} · ${s.title}`), clock,
+    h('div.actions', {}, a('split', s.status === 'ready' ? 'Départ' : s.status === 'paused' ? 'Reprendre' : run ? 'Split' : 'Réussi'), a('death', 'Mort'), a('undo', 'Annuler'),
+      run && a('pause', 'Pause'), a('reset', 'Remettre à zéro'), btn('Terminer la session', () => call('end_session'), '.main'))),
+    ...(s.keyErrors.length ? [h('p.bad', {}, `Touches prises par une autre app : ${s.keyErrors.join(', ')}. Change-les dans les réglages.`)] : []));
+  tick();
+}
+const tick = () => { if (clock) clock.textContent = fmt(live.elapsed(), live.s.ticking ? 1 : 2); };
+setInterval(tick, 50);
+
+listen('session', ev => { bar(ev.payload); if (!st.editing && st.page !== 'settings' && st.page !== 'add') refresh(); });
+listen('problem', ev => toast(ev.payload));
+listen('running', ev => {
+  if (!st.lib) return;
+  st.lib.running = ev.payload.running;
+  const started = ev.payload.started[0];
+  if (started && !st.editing && !live.s && st.page !== 'add') go('game', started); else side();
+});
+invoke('session').then(bar);
+refresh();
