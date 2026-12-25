@@ -1,13 +1,13 @@
 //! La fenêtre de l'overlay : sa place, le glisser, et le survol.
 //! Elle a une taille fixe et laisse passer les clics ; le chrono est calé dans l'un de ses coins.
-//! Ce coin dépend de la moitié d'écran où il se trouve, donc la liste s'ouvre toujours vers le centre.
+//! Ce coin dépend de la moitié d'écran où il se trouve, donc les commandes s'ouvrent toujours vers le centre.
 use crate::{db, show_commands, App};
 use rusqlite::Connection;
 use std::{sync::atomic::Ordering::Relaxed, time::Duration};
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewWindow};
 
 pub const MARGIN: f64 = 16.0;
-const SIZE: (f64, f64) = (320.0, 440.0);
+const SIZE: (f64, f64) = (960.0, 420.0);
 
 #[repr(C)]
 #[derive(Default)]

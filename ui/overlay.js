@@ -11,25 +11,30 @@ function panel(s) {
     h('small', {}, `Cette session ${pct(s.wins, s.tries)} · Depuis le début ${s.all.wins}/${s.all.tries} (${pct(s.all.wins, s.all.tries)})`), s.note && h('p', {}, s.note));
 }
 
-/** Chaque commande avec sa touche. Cliquable quand la souris est sur l'overlay. */
-const menu = s => h('div.panel.menu', { inert: !open }, [...commands(s), ['overlay', s.overlay === 'full' ? 'Moins de détails' : 'Plus de détails'], ['help', 'Garder / cacher cette liste']].map(([a, label], i) =>
-  h('button' + (a === 'split' ? '.main' : ''), { style: `--i:${i}`, onclick: () => invoke('action', { name: a }) }, h('span', {}, label), h('kbd', {}, keyName(s.keys[a])))));
+const SHORT = { skip: 'Sauter', reset: 'Zéro', overlay: 'Détails', help: 'Épingler' };
+/** Les commandes vivent dans la pastille du chrono : elle s'étire pour les montrer. La principale touche le temps. */
+const cmds = s => h('div.cmds', { inert: !open }, h('div', {}, [...commands(s), ['overlay'], ['help']].map(([a, label], i) =>
+  h('button' + (a === 'split' ? '.main' : ''), { style: `--i:${i}`, onclick: () => invoke('action', { name: a }) }, SHORT[a] ?? label, h('kbd', {}, keyName(s.keys[a]))))));
 
 /** Dit à Rust quelle zone réagit à la souris : le chrono, plus ce qui est ouvert dessous. */
 function hot() {
-  const under = box.querySelector(open ? '.menu' : '.info'), time = box.querySelector('.time');
-  if (time) invoke('hot_overlay', { width: Math.max(time.offsetWidth, under?.offsetWidth ?? 0), height: time.offsetHeight + (under ? 8 + under.offsetHeight : 0) });
+  const time = box.querySelector('.time'), info = box.querySelector('.info');
+  if (!time) return;
+  const width = closedWidth() + (open ? box.querySelector('.cmds > div').offsetWidth : 0);
+  invoke('hot_overlay', { width: Math.max(width, info?.offsetWidth ?? 0), height: time.offsetHeight + (info ? 8 + info.offsetHeight : 0) });
 }
+/** Largeur du chrono seul, même pendant que la pastille s'étire. */
+const closedWidth = () => box.querySelector('.time').offsetWidth - box.querySelector('.cmds').offsetWidth;
 
 const look = () => { box.className = [live.s?.corner, open && 'open', dragging && 'dragging'].filter(Boolean).join(' '); };
 
 /** Attrape le chrono et le pose où on veut ; la liste se cale ensuite vers le centre de l'écran. */
 async function drag(ev) {
-  if (ev.button || dragging) return;
+  if (ev.button || dragging || ev.target.closest('button')) return;
   const time = box.querySelector('.time');
   dragging = true; look();
   try {
-    const corner = await invoke('drag_overlay', { width: time.offsetWidth, height: time.offsetHeight });
+    const corner = await invoke('drag_overlay', { width: closedWidth(), height: time.offsetHeight });
     if (corner !== live.s?.corner && live.s) {
       // La fenêtre change de côté : on efface le temps du changement pour ne pas voir le saut.
       box.style.opacity = 0; await wait(110);
@@ -48,8 +53,10 @@ function render(s) {
   pill = h('span.pill');
   const info = h('div.info', {}, s.keyErrors.length > 0 && h('div.panel.bad', {}, `Touches prises par une autre app : ${s.keyErrors.join(', ')}`), s.overlay === 'full' && panel(s));
   look();
-  box.replaceChildren(h('div.time', { onpointerdown: drag, title: 'Glisser pour déplacer' }, h('b.' + s.status, { 'data-t': '' }), pill),
-    h('div.stack', {}, menu(s), info.childNodes.length > 0 && info));
+  box.replaceChildren(h('div.time', { onpointerdown: drag }, cmds(s), h('b.' + s.status, { 'data-t': '' }), pill),
+    ...(info.childNodes.length ? [info] : []));
+  // Largeur mesurée une fois : c'est elle que la pastille anime.
+  box.style.setProperty('--w', box.querySelector('.cmds > div').offsetWidth + 'px');
   tick();
   hot();
 }
@@ -74,7 +81,7 @@ setInterval(tick, 50);
 listen('session', ev => render(ev.payload));
 listen('commands', ev => {
   open = ev.payload; look();
-  const m = box.querySelector('.menu');
+  const m = box.querySelector('.cmds');
   if (m) { m.inert = !open; hot(); }
 });
 invoke('session').then(render);

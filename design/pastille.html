@@ -1,0 +1,94 @@
+<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>La pastille qui s'étire</title>
+<meta name="claude:search" content="Prototype manipulable d'un chrono de speedrun posé sur un jeu. La pastille s'étire au survol et sort ses commandes de l'intérieur, comme une Dynamic Island. On la déplace, on compare trois formes, on règle la vitesse et le fond, puis on copie son choix. Police Geist, bleu roi, scène de jeu sombre.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e2e2e6,#17171a);--ink:light-dark(#0c0c0e,#f2f2f4);--soft:light-dark(#4b4b54,#b4b4bd);--fill:light-dark(#fff,#2a2a30);--royal:#1f3fe0}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Geist,'Segoe UI',sans-serif;font-variant-numeric:tabular-nums;overflow-x:clip}
+header,main{max-width:1240px;margin:auto;padding:0 max(16px,3vw)}header{padding-top:clamp(20px,3vw,36px);padding-bottom:18px}
+h1{font-size:clamp(30px,4.4vw,44px);line-height:1.05;letter-spacing:-.045em;font-weight:600;margin:0 0 8px}p{margin:0;max-width:66ch;color:var(--soft)}
+#stage{position:relative;border-radius:28px;overflow:hidden;background:#1b2028;touch-action:pan-y}#stage>svg{position:absolute;inset:0;width:100%;height:100%}
+#in{position:absolute;left:0;top:0;transform-origin:0 0}
+#opts{display:flex;flex-wrap:wrap;gap:12px 28px;padding:18px 0 48px;align-items:flex-end}
+fieldset{border:0;padding:0;margin:0}legend{padding:0 0 6px;font-weight:600}
+.seg{display:flex;gap:2px;background:var(--fill);border-radius:99px;padding:3px}.seg label{cursor:pointer}.seg input{position:absolute;opacity:0}
+.seg span{display:grid;place-items:center;height:44px;padding:0 17px;border-radius:99px;font-weight:500}.seg input:checked+span{background:var(--royal);color:#fff}
+.seg input:focus-visible+span,button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+#copy{font:600 16px Geist,'Segoe UI',sans-serif;height:50px;padding:0 22px;border:0;border-radius:99px;background:var(--ink);color:var(--bg);cursor:pointer}
+#why{padding-top:14px;color:var(--ink);min-height:3.6em}
+/* la pastille */
+#isl{--g:#121216f0;--i:#f4f4f6;--s:#a9a9b3;--h:#ffffff1f;--e:cubic-bezier(.24,1.12,.34,1);position:absolute;height:54px;width:var(--p);border-radius:27px;background:var(--g);color:var(--i);overflow:hidden;cursor:grab;user-select:none;touch-action:none;
+ transition:width var(--d) var(--e),height var(--d) var(--e),border-radius var(--d) var(--e),scale .3s var(--e)}
+#isl.white{--g:#fffffff2;--i:#0c0c0e;--s:#5d5d67;--h:#0000001a}#isl.drag{cursor:grabbing;scale:1.05}
+#t{position:absolute;height:54px;display:flex;align-items:center;gap:12px;padding:0 9px 0 18px;white-space:nowrap}
+#t b{font-size:27px;letter-spacing:-.045em;font-weight:600}#t span{background:var(--h);border-radius:99px;padding:6px 11px;font-size:14px;font-weight:600;color:#ff7482}.white #t span{color:#c90019}
+.r #t{right:0}.l #t{left:0}.tp #t{top:0}.bt #t{bottom:0}
+#v{position:absolute;display:flex;width:max-content}#v button{flex:none}#v button{font:500 13px/1.15 Geist,'Segoe UI',sans-serif;color:inherit;border:0;background:none;cursor:pointer;border-radius:99px;white-space:nowrap;opacity:0;scale:.8;filter:blur(4px);transition:opacity .25s,scale var(--d) var(--e),filter .25s,background-color .15s}
+#v small{display:block;font-size:11px;color:var(--s);margin-top:2px}#v button:hover{background:var(--h)}#v .m{background:var(--royal);color:#fff}#v .m:hover{background:#3a58f0}#v .m small{color:#dfe4ff}
+#isl.open #v button,#isl.open .info{opacity:1;scale:1;filter:none;transition-delay:calc(40ms + var(--n)*26ms),calc(40ms + var(--n)*26ms),calc(40ms + var(--n)*26ms),0s}
+.ruban #v,.touches #v{height:54px;align-items:center;gap:2px}.r:is(.ruban,.touches) #v{flex-direction:row-reverse;right:var(--p);padding-left:8px}.l:is(.ruban,.touches) #v{left:var(--p);padding-right:8px}.tp:not(.bloc) #v{top:0}.bt:not(.bloc) #v{bottom:0}
+.ruban #v button{height:42px;min-width:58px;padding:0 12px}
+.touches #v{gap:5px}.touches #v button{height:40px;min-width:40px;padding:0 12px;background:var(--h);display:flex;align-items:center;font-weight:600}.touches #v .m{background:var(--royal)}
+.touches #v i{font-style:normal;font-weight:500;max-width:0;overflow:hidden;transition:max-width .4s var(--e),margin .4s var(--e)}.touches #v button:is(:hover,:focus-visible) i{max-width:90px;margin-left:8px}
+.bloc #v{left:0;width:480px;height:236px;padding:58px 12px 12px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.bloc.bt #v{bottom:0;padding:12px 12px 58px}.r.bloc #v{left:auto;right:0}.tp.bloc #v{top:0}
+.bloc #v button{background:var(--h);border-radius:15px;display:flex;align-items:center;justify-content:space-between;padding:0 13px;font-size:14px}.bloc #v .m{background:var(--royal)}.bloc #v small{margin:0;font-size:12px}
+.info{position:absolute;height:54px;display:flex;flex-direction:column;justify-content:center;font-size:14px;font-weight:600;opacity:0;transition:opacity .25s;line-height:1.25}.info small{font-weight:400;color:var(--s);font-size:13px}
+.r .info{left:20px}.l .info{right:20px;text-align:right}.tp .info{top:0}.bt .info{bottom:0}#isl:not(.bloc) .info{display:none}
+@media(prefers-reduced-motion:reduce){#isl,#isl *{transition:none!important}}
+</style></head><body>
+<header><h1>La pastille qui s'étire</h1><p>Passe la souris sur le chrono : il s'agrandit et les commandes sortent de l'intérieur. Attrape-le pour le poser ailleurs, il s'ouvrira toujours vers le centre. Les temps sont inventés.</p></header>
+<main><div id="stage">
+<svg viewBox="0 0 1200 560" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><defs><linearGradient id="sk" x2="0" y2="1"><stop stop-color="#2b3547"/><stop offset="1" stop-color="#8b7f86"/></linearGradient></defs><rect width="1200" height="560" fill="url(#sk)"/><circle cx="430" cy="205" r="112" fill="#ead9c1"/>
+<path d="M0 420V270l40-12V150l16-52 16 52v88l70 26V190l14-44 14 44v90l96 30 70-14v-96l20-66 20 66v90l130 24 120-30V160l24-74 24 74v110l90 18v-90l16-48 16 48v96l110-22V150l20-62 20 62v112l260-30v190z" fill="#4c4c5a"/>
+<path d="M0 470q160-90 330-54t330-20 300 8 240-34v190H0z" fill="#2a2b35"/><path d="M0 560v-60q260-50 560-26t640-24v110z" fill="#14151b"/>
+<path d="M700 470q-26-90 6-150l-34-44 48 18q14-40 52-44l-8-52 32 44 34-40-4 52q40 12 48 52l54-20-40 48q28 60 2 136z" fill="#1b1a22"/><path d="M742 300l18 8-18 6zM806 300l-18 8 18 6z" fill="#ff5b4a"/><path d="M866 340l120-120 10 8-108 134z" fill="#8f8790"/>
+<path d="M352 520q-8-62 14-84l-4-18 16-16 16 16-3 19q26 20 20 83l12 20h-86z" fill="#08090c"/><path d="M404 470l78-104 8 6-70 108z" fill="#c3c6cf"/>
+<rect x="40" y="34" width="250" height="9" rx="4" fill="#0008"/><rect x="40" y="34" width="168" height="9" rx="4" fill="#b8313a"/><rect x="40" y="49" width="190" height="7" rx="3" fill="#0008"/><rect x="40" y="49" width="150" height="7" rx="3" fill="#4d8a57"/></svg>
+<div id="in"><div id="isl"><div id="v"></div><div class="info" style="--n:3"></div><div id="t"><b id="clk"></b><span id="dl"></span></div></div></div></div>
+<p id="why"></p>
+<div id="opts"><fieldset><legend>Forme</legend><div class="seg" id="f"></div></fieldset><fieldset><legend>Vitesse</legend><div class="seg" id="s"></div></fieldset><fieldset><legend>Fond</legend><div class="seg" id="b"></div></fieldset><button id="copy" type="button">Copier mon choix</button></div></main>
+<script>{
+const $=i=>document.getElementById(i),isl=$('isl'),stage=$('stage');
+const C=[['Split','Pavé 1'],['Mort','Pavé 2'],['Annuler','Pavé 3'],['Sauter','Pavé 4'],['Pause','Pavé 5'],['Zéro','Pavé 9'],['Terminer','Ctrl Pavé 9'],['Détails','Pavé 0'],['Épingler','Pavé 7']];
+const O={f:[['ruban','Ruban','Tout sur une ligne, chaque commande avec sa touche dessous. Split reste collé au temps, donc à portée immédiate.'],['touches','Touches','La plus courte : juste les touches. Le nom se déplie quand tu passes dessus. Bien quand tu connais déjà tes commandes.'],['bloc','Bloc',"La pastille s'étire vers le centre et vers le bas, en une seule carte. Plus de place, donc aussi le nom du split et tes morts."]],s:[['.75s','Douce'],['.55s','Normale'],['.35s','Vive']],b:[['','Noir'],['white','Blanc']]};
+const st={f:'ruban',s:'.55s',b:''},N=['Gascoigne','Amelia','Rom','Micolash'];
+let pos={x:0,y:0},k=1,W=900,H=460,P=180,open=true,drag=null,base=1437,t0=performance.now(),run=true,deaths=3,at=3,timer;
+for(const g in O)$(g).innerHTML=O[g].map(([v,l],i)=>`<label><input type="radio" id="${g}${i}" name="${g}" value="${v}" ${v===st[g]?'checked':''}><span>${l}</span></label>`).join('');
+const time=()=>base+(run?(performance.now()-t0)/1000:0);
+const right=()=>pos.x+P/2>=W/2,bot=()=>pos.y+27>=H/2;
+function build(){
+ $('v').innerHTML=C.map(([l,key],i)=>{const sh=key.replace('Pavé ','').replace('Ctrl ','⌃');return `<button type="button" data-i="${i}" class="${i?'':'m'}" style="--n:${i}" aria-label="${l}, ${key}">${st.f==='touches'?sh+`<i>${l}</i>`:l+`<small>${key}</small>`}</button>`}).join('');
+ document.querySelector('.info').innerHTML=`${N[at]}<small>${deaths} morts</small>`;look()}
+function look(){
+ const R=right(),B=bot();isl.className=[st.f,R?'r':'l',B?'bt':'tp',open&&!drag?'open':'',drag?'drag':'',st.b].join(' ');
+ isl.style.setProperty('--d',st.s);isl.style.setProperty('--p',P+'px');
+ const need=open&&!drag?(st.f==='bloc'?480:P+$('v').offsetWidth):P,room=R?pos.x+P:W-pos.x,sh=Math.max(0,need-room+8);
+ Object.assign(isl.style,{translate:(R?sh:-sh)+'px 0',left:R?'auto':pos.x+'px',right:R?W-pos.x-P+'px':'auto',top:B?'auto':pos.y+'px',bottom:B?H-pos.y-54+'px':'auto'});
+ const o=open&&!drag,b=st.f==='bloc';isl.style.width=(o?b?480:P+$('v').offsetWidth:P)+'px';isl.style.height=(o&&b?236:54)+'px';isl.style.borderRadius=(o&&b?26:27)+'px';
+ for(const e of $('v').children)e.tabIndex=o?0:-1;
+ $('why').textContent=O.f.find(x=>x[0]===st.f)[2]}
+function size(){const cw=stage.clientWidth,ow=W,oh=H,px=pos.x,py=pos.y;k=Math.min(1,cw/900);W=cw/k;H=Math.max(400,Math.min(560,W*.46));stage.style.height=H*k+'px';Object.assign($('in').style,{width:W+'px',height:H+'px',transform:`scale(${k})`});return[ow,oh,px,py]}
+function tick(){const t=time(),m=Math.floor(t/60),s=(Math.floor((t%60)*10)/10).toFixed(1).padStart(4,'0').replace('.',',');$('clk').textContent=m+':'+s}
+$('dl').textContent='+6,4';tick();
+const measure=()=>{P=Math.ceil($('t').offsetWidth)};
+size();measure();pos={x:W-P-18,y:18};build();
+const ro=new ResizeObserver(()=>{const[ow,oh,px,py]=size();pos={x:px+P/2>ow/2?W-(ow-px):px,y:py+27>oh/2?H-(oh-py):py};look()});ro.observe(stage);
+document.fonts?.ready.then(()=>{const r=right(),o=P;measure();if(r)pos.x+=o-P;build()});
+const rv=new ResizeObserver(()=>{if(st.f==='touches'&&open)look()});rv.observe($('v'));
+const show=(on,ms)=>{clearTimeout(timer);timer=setTimeout(()=>{open=on;look()},ms)};
+isl.addEventListener('pointerenter',e=>e.pointerType==='mouse'&&show(true,90));
+isl.addEventListener('pointerleave',e=>e.pointerType==='mouse'&&!drag&&show(false,280));
+isl.addEventListener('focusin',()=>show(true,0));
+isl.addEventListener('pointerdown',e=>{if(e.target.closest('button'))return;drag={x:e.clientX/k-pos.x,y:e.clientY/k-pos.y,sx:e.clientX,sy:e.clientY,moved:false,was:open};isl.setPointerCapture(e.pointerId)});
+isl.addEventListener('pointermove',e=>{if(!drag)return;if(!drag.moved&&Math.hypot(e.clientX-drag.sx,e.clientY-drag.sy)<4)return;drag.moved=true;pos={x:Math.max(0,Math.min(W-P,e.clientX/k-drag.x)),y:Math.max(0,Math.min(H-54,e.clientY/k-drag.y))};look()});
+for(const n of['pointerup','pointercancel'])isl.addEventListener(n,e=>{if(!drag)return;const d=drag;drag=null;open=e.pointerType==='mouse'?true:d.moved?d.was:!d.was;look()});
+$('v').addEventListener('click',e=>{const i=e.target.closest('button')?.dataset.i;if(i==null)return;const t=time();
+ if(i==='0')at=(at+1)%N.length;if(i==='1')deaths++;if(i==='4'){run=!run;base=t;t0=performance.now()}if(i==='5'){base=0;t0=performance.now();at=0;deaths=0}
+ document.querySelector('.info').innerHTML=`${N[at]}<small>${deaths} morts</small>`;tick()});
+for(const g in O)$(g).addEventListener('change',e=>{st[g]=e.target.value;open=true;build()});
+const name=g=>O[g].find(x=>x[0]===st[g])[1];
+$('copy').addEventListener('click',async()=>{const s=`Pastille : forme ${name('f')}, vitesse ${name('s')}, fond ${name('b')}`;let m='Copié';try{await navigator.clipboard.writeText(s)}catch{m=s}$('copy').textContent=m;setTimeout(()=>$('copy').textContent='Copier mon choix',2500)});
+setInterval(tick,100);
+}</script></body></html>

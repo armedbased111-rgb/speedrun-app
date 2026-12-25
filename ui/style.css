@@ -94,21 +94,21 @@ th, td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); } tbod
 
 /* Overlay : noir par défaut (un bloc blanc éblouit sur un jeu sombre), blanc au choix */
 body.ov { display: block; background: transparent; overflow: hidden; user-select: none; --glass: rgba(255, 255, 255, .93); } .night body.ov { --glass: rgba(18, 18, 22, .92); }
-/* Fenêtre fixe : le chrono est dans un coin, la liste et le détail partagent la place d'à côté. */
-.ov #box { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; transition: opacity .1s; }
+/* Fenêtre fixe, chrono dans un coin. Au survol la pastille s'étire vers le centre ; le temps, lui, ne bouge pas. */
+.ov #box { --ease: cubic-bezier(.24, 1.12, .34, 1); position: fixed; inset: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; transition: opacity .1s; }
 .ov #box:is(.tl, .bl) { align-items: flex-start; } .ov #box:is(.bl, .br) { flex-direction: column-reverse; }
-.stack { display: grid; } .stack > * { grid-area: 1 / 1; align-self: start; justify-self: end; } .info { display: grid; gap: 8px; }
-#box:is(.tl, .bl) .stack > * { justify-self: start; } #box:is(.bl, .br) .stack > * { align-self: end; }
-.time { cursor: grab; touch-action: none; transition: scale .28s var(--ease); } .open .time { scale: 1.02; } .dragging .time { cursor: grabbing; scale: 1.05; }
-#box { --ease: cubic-bezier(.22, 1, .36, 1); --from: -14px; --origin: 100% 0; } #box.tl { --origin: 0 0; } #box.br { --origin: 100% 100%; --from: 14px; } #box.bl { --origin: 0 100%; --from: 14px; }
-.time { transform-origin: var(--origin); }
-.menu, .info { transform-origin: var(--origin); transition: opacity .22s ease, translate .42s var(--ease), scale .42s var(--ease), visibility 0s .22s; }
-.menu { opacity: 0; visibility: hidden; translate: 0 var(--from); scale: .94; }
-.open:not(.dragging) .menu { opacity: 1; visibility: visible; translate: 0; scale: 1; transition-delay: 0s; }
-.open .info, .dragging .info { opacity: 0; visibility: hidden; scale: .97; }
-.menu button { opacity: 0; translate: 0 calc(var(--from) / 2); transition: background-color .15s, opacity .25s ease, translate .4s var(--ease); }
-.open .menu button { opacity: 1; translate: 0; transition-delay: 0s, calc(var(--i, 0) * 18ms), calc(var(--i, 0) * 18ms); }
-.time { display: flex; align-items: center; gap: 12px; background: var(--glass); border-radius: 99px; padding: 8px 10px 8px 18px; min-height: 50px; }
+.info { display: grid; gap: 8px; transition: opacity .2s; } .dragging .info { opacity: 0; }
+.cmds { width: 0; height: 40px; display: flex; justify-content: flex-end; overflow: hidden; transition: width .55s var(--ease); }
+.cmds > div { flex: none; display: flex; flex-direction: row-reverse; gap: 2px; padding-right: 14px; }
+:is(.tl, .bl) .cmds { order: 1; justify-content: flex-start; } :is(.tl, .bl) .cmds > div { flex-direction: row; padding: 0 0 0 8px; }
+.open:not(.dragging) .cmds { width: var(--w); }
+.cmds button { height: 40px; min-width: 58px; padding: 0 12px; background: none; font-size: 13px; line-height: 1.15; opacity: 0; scale: .8; filter: blur(4px);
+  transition: background-color .15s, opacity .3s ease, scale .5s var(--ease), filter .3s ease; }
+.cmds kbd { display: block; margin: 2px 0 0; padding: 0; background: none; font-size: 11px; color: var(--soft); }
+.cmds button:hover { background: color-mix(in srgb, var(--ink) 12%, transparent); } .cmds button.main { background: var(--royal); } .cmds button.main:hover { background: #3a58f0; } .cmds .main kbd { color: #dfe4ff; }
+.open:not(.dragging) .cmds button { opacity: 1; scale: 1; filter: none; transition-delay: 0s, calc(40ms + var(--i) * 28ms), calc(40ms + var(--i) * 28ms), calc(40ms + var(--i) * 28ms); }
+.time { cursor: grab; touch-action: none; transition: scale .3s var(--ease); } .dragging .time { cursor: grabbing; scale: 1.05; }
+.time { display: flex; align-items: center; background: var(--glass); border-radius: 99px; padding: 5px 9px; height: 50px; } .time > b { margin: 0 9px; }
 .time b { font-size: 26px; letter-spacing: -.045em; line-height: 1.2; } .time b:is(.paused, .ready) { color: var(--soft); } .time b.finished { color: var(--blue); }
 .time .pill { padding: 5px 11px; } .time .pill[hidden] { display: none; }
 .panel { background: var(--glass); border-radius: 24px; padding: 14px 18px; width: 280px; } .panel .row b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .panel .row small { flex: none; }
@@ -119,5 +119,3 @@ body.ov { display: block; background: transparent; overflow: hidden; user-select
 
 /* Commandes et leurs touches */
 kbd { font: 500 12px Geist, 'Segoe UI', sans-serif; border-radius: 7px; padding: 2px 7px; margin-left: 9px; background: color-mix(in srgb, currentColor 16%, transparent); }
-.menu { padding: 8px; } .menu button { display: flex; align-items: center; justify-content: space-between; width: 100%; background: none; border-radius: 14px; padding: 7px 8px 7px 12px; }
-.menu button:hover { background: color-mix(in srgb, var(--ink) 12%, transparent); } .menu button.main { background: var(--royal); } .menu button.main:hover { background: #3a58f0; }
