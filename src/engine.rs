@@ -112,9 +112,90 @@ impl Run {
     }
 }
 
+/// Découverte : un chrono sans split, qui reprend d'un jour à l'autre.
+pub struct Journey {
+    pub id: i64,
+    /// Temps déjà enregistré en base.
+    pub saved: i64,
+    pub deaths: i64,
+    /// Morts comptées dans cette session : les seules qu'on peut annuler.
+    pub mine: i64,
+    /// Suit la sauvegarde du jeu : temps et morts viennent d'elle, le chrono ne fait que combler entre deux.
+    pub linked: bool,
+    /// Les morts se comptent à la touche (faux si la sauvegarde les donne).
+    pub by_hand: bool,
+    since: Option<i64>,
+    last_press: Option<i64>,
+}
+
+/// Enregistré toutes les 5 s : un trou plus long que ça, c'est le PC qui dormait.
+const LONGEST_GAP_MS: i64 = 30_000;
+
+impl Journey {
+    pub fn new(id: i64, saved: i64, deaths: i64, linked: bool) -> Self { Journey { id, saved, deaths, linked, by_hand: !linked, mine: 0, since: None, last_press: None } }
+
+    pub fn status(&self) -> Status {
+        if self.since.is_some() { Status::Running } else if self.saved > 0 { Status::Paused } else { Status::Ready }
+    }
+
+    pub fn elapsed(&self, now: i64) -> i64 { self.saved + self.since.map_or(0, |s| now - s) }
+
+    /// Le temps à ajouter en base depuis la dernière fois, et si une veille a été retirée.
+    pub fn take(&mut self, now: i64) -> (i64, bool) {
+        let Some(s) = self.since.filter(|_| !self.linked) else { return (0, false) };
+        let gap = now - s;
+        self.since = Some(now);
+        self.saved += gap.min(LONGEST_GAP_MS);
+        (gap.min(LONGEST_GAP_MS), gap > LONGEST_GAP_MS)
+    }
+
+    /// Départ, pause ou reprise. Rend le temps à enregistrer.
+    pub fn toggle(&mut self, now: i64) -> i64 {
+        if self.linked || self.last_press.is_some_and(|t| now - t < DEBOUNCE_MS) { return 0; }
+        self.last_press = Some(now);
+        if self.since.is_some() { return self.pause(now); }
+        self.since = Some(now);
+        0
+    }
+
+    pub fn start(&mut self, now: i64) { self.since.get_or_insert(now); }
+
+    /// La sauvegarde vient d'être écrite, il y a `age` ms : on se recale dessus.
+    pub fn sync(&mut self, saved: i64, deaths: i64, now: i64, age: i64) {
+        (self.saved, self.deaths) = (saved, deaths);
+        if self.since.is_some() { self.since = Some(now - age); }
+    }
+
+    pub fn pause(&mut self, now: i64) -> i64 {
+        let ms = self.take(now).0;
+        self.since = None;
+        ms
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn journey_pauses_resumes_and_ignores_sleep() {
+        let mut j = Journey::new(1, 0, 0, false);
+        assert_eq!((j.status(), j.toggle(1000), j.toggle(1100)), (Status::Ready, 0, 0));
+        assert_eq!(j.take(6000), (5000, false));
+        assert_eq!((j.elapsed(7000), j.toggle(8000), j.status()), (6000, 2000, Status::Paused));
+        assert_eq!((j.elapsed(90_000), j.take(90_000)), (7000, (0, false)));
+        j.toggle(100_000);
+        assert_eq!((j.take(8_000_000), j.saved), ((30_000, true), 37_000));
+    }
+
+    #[test]
+    fn linked_journey_follows_the_save() {
+        let mut j = Journey::new(1, 60_000, 2, true);
+        j.start(1000);
+        assert_eq!((j.toggle(2000), j.elapsed(11_000), j.take(11_000)), (0, 70_000, (0, false)));
+        j.sync(68_000, 3, 12_000, 500);
+        assert_eq!((j.elapsed(12_000), j.pause(20_000), j.elapsed(99_000), j.deaths), (68_500, 0, 68_000, 3));
+    }
 
     fn run(n: usize) -> Run {
         Run::new((0..n).map(|i| Split {

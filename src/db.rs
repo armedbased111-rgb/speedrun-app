@@ -4,7 +4,7 @@ use rusqlite::{params, types::ValueRef, Connection, OptionalExtension, Params, R
 use serde_json::{Map, Value};
 use std::path::Path;
 
-const SCHEMA: &str = "
+pub const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS games(
@@ -37,6 +37,13 @@ CREATE TABLE IF NOT EXISTS playtime(
 CREATE TABLE IF NOT EXISTS saves(
   id INTEGER PRIMARY KEY, game_id INTEGER NOT NULL REFERENCES games(id), target_id INTEGER, name TEXT NOT NULL,
   at INTEGER NOT NULL, used_at INTEGER NOT NULL, files INTEGER NOT NULL, size INTEGER NOT NULL, auto INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS journeys(
+  id INTEGER PRIMARY KEY, game_id INTEGER NOT NULL REFERENCES games(id), name TEXT NOT NULL,
+  started_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0,
+  follow INTEGER NOT NULL DEFAULT 1, save_file TEXT, save_ms INTEGER, save_deaths INTEGER, save_at INTEGER);
+CREATE TABLE IF NOT EXISTS journey_days(
+  journey_id INTEGER NOT NULL REFERENCES journeys(id) ON DELETE CASCADE, day TEXT NOT NULL,
+  ms INTEGER NOT NULL, deaths INTEGER NOT NULL, PRIMARY KEY(journey_id, day));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
@@ -167,6 +174,70 @@ pub fn add_playtime(c: &Connection, game: i64, seconds: i64) -> Result<()> {
     Ok(())
 }
 
+/// Découverte : ajoute du temps et des morts au jour d'aujourd'hui.
+pub fn add_journey(c: &Connection, id: i64, ms: i64, deaths: i64) -> Result<()> {
+    if ms == 0 && deaths == 0 { return Ok(()); }
+    c.execute("INSERT INTO journey_days VALUES(?1, date('now','localtime'), ?2, ?3)
+        ON CONFLICT(journey_id, day) DO UPDATE SET ms=ms+?2, deaths=deaths+?3", [id, ms, deaths])?;
+    c.execute("UPDATE journeys SET updated_at=unixepoch() WHERE id=?1", [id])?;
+    Ok(())
+}
+
+/// Compteurs lus dans une sauvegarde, et l'heure (ms) où elle a été écrite.
+#[derive(Clone, Copy)]
+pub struct Counters { pub at: i64, pub ms: i64, /** Absent si la sauvegarde ne le dit pas. */ pub deaths: Option<i64> }
+
+/// Première lecture : les copies laissées par le jeu donnent aussi les jours d'avant.
+pub fn link_journey(c: &Connection, id: i64, file: &str, history: &[Counters], last: Counters) -> Result<()> {
+    let mut points: Vec<Counters> = history.iter().copied().filter(|p| p.at <= last.at && p.ms <= last.ms && p.deaths <= last.deaths).collect();
+    points.sort_by_key(|p| p.at);
+    points.push(last);
+    let (mut ms, mut deaths) = (0, 0);
+    for p in points {
+        let d = p.deaths.unwrap_or(0);
+        if p.ms < ms || d < deaths { continue; }
+        add_day(c, id, p.at, p.ms - ms, d - deaths)?;
+        (ms, deaths) = (p.ms, d);
+    }
+    c.execute("UPDATE journeys SET save_file=?2, save_ms=?3, save_deaths=?4, save_at=?5, updated_at=?5/1000 WHERE id=?1", params![id, file, last.ms, last.deaths, last.at])?;
+    Ok(())
+}
+
+fn add_day(c: &Connection, id: i64, at: i64, ms: i64, deaths: i64) -> Result<()> {
+    if ms == 0 && deaths == 0 { return Ok(()); }
+    c.execute("INSERT INTO journey_days VALUES(?1, date(?2/1000,'unixepoch','localtime'), ?3, ?4)
+        ON CONFLICT(journey_id, day) DO UPDATE SET ms=ms+?3, deaths=deaths+?4", [id, at, ms, deaths])?;
+    Ok(())
+}
+
+/// La sauvegarde a changé. On n'ajoute que du temps vraiment passé : recharger un vieux point n'efface rien,
+/// et revenir au plus récent ne compte pas deux fois. `count` faux : pendant une run ou une practice.
+pub fn follow_journey(c: &Connection, id: i64, new: Counters, count: bool) -> Result<()> {
+    let old: Counters = c.query_row("SELECT save_at, save_ms, save_deaths FROM journeys WHERE id=?1", [id], |r| Ok(Counters { at: r.get(0)?, ms: r.get(1)?, deaths: r.get(2)? }))?;
+    let ms = (new.ms - old.ms).min(new.at - old.at + 5000).max(0);
+    if count && new.at > old.at { add_day(c, id, new.at, ms, new.deaths.zip(old.deaths).map_or(0, |(n, o)| n - o).max(0))?; }
+    c.execute("UPDATE journeys SET save_ms=?2, save_deaths=?3, save_at=MAX(save_at,?4), updated_at=MAX(updated_at,?4/1000) WHERE id=?1", params![id, new.ms, new.deaths, new.at])?;
+    Ok(())
+}
+
+pub fn journey_total(c: &Connection, id: i64) -> Result<(i64, i64)> {
+    c.query_row("SELECT COALESCE(SUM(ms),0), COALESCE(SUM(deaths),0) FROM journey_days WHERE journey_id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+}
+
+/// Annule la dernière mort, même si minuit est passé entre-temps.
+pub fn undo_journey_death(c: &Connection, id: i64) -> Result<()> {
+    c.execute("UPDATE journey_days SET deaths=deaths-1 WHERE journey_id=?1
+        AND day=(SELECT MAX(day) FROM journey_days WHERE journey_id=?1 AND deaths>0)", [id])?;
+    Ok(())
+}
+
+/// Les parties d'un jeu : celles en cours d'abord, la dernière jouée en tête.
+pub const JOURNEYS: &str = "
+SELECT j.id, j.name, j.ended, j.follow, j.save_file, date(j.started_at,'unixepoch','localtime') AS started,
+  COALESCE(SUM(d.ms),0) AS ms, COALESCE(SUM(d.deaths),0) AS deaths, COUNT(d.day) AS days
+FROM journeys j LEFT JOIN journey_days d ON d.journey_id=j.id WHERE j.game_id=?1
+GROUP BY j.id ORDER BY j.ended, j.updated_at DESC, j.id DESC";
+
 /// « À bosser » : là où tes 10 derniers passages sont le plus loin de ton meilleur.
 pub const WEAK: &str = "
 WITH seg AS (
@@ -208,12 +279,15 @@ SELECT g.id, g.name, g.icon,
   (SELECT COUNT(*) FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=g.id) AS runs,
   (SELECT COUNT(r.total_ms) FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=g.id) AS done,
   (SELECT COALESCE(SUM(r.deaths),0) FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=g.id)
-    + (SELECT COUNT(*) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id AND a.success=0) AS deaths,
+    + (SELECT COUNT(*) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id AND a.success=0)
+    + (SELECT COALESCE(SUM(d.deaths),0) FROM journey_days d JOIN journeys j ON j.id=d.journey_id WHERE j.game_id=g.id) AS deaths,
+  (SELECT SUM(d.ms) FROM journey_days d WHERE d.journey_id=(SELECT id FROM journeys WHERE game_id=g.id AND ended=0 ORDER BY updated_at DESC, id DESC LIMIT 1)) AS discovery,
   (SELECT COUNT(*) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id) AS tries,
   (SELECT COUNT(DISTINCT t.id) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id AND a.success=1) AS beaten,
   MAX(g.launched_at,
     COALESCE((SELECT MAX(r.started_at) FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=g.id),0),
     COALESCE((SELECT MAX(a.at) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id),0),
+    COALESCE((SELECT MAX(updated_at) FROM journeys WHERE game_id=g.id),0),
     COALESCE((SELECT MAX(used_at) FROM saves WHERE game_id=g.id),0),
     COALESCE((SELECT unixepoch(MAX(day)) FROM playtime WHERE game_id=g.id),0)) AS touched
 FROM games g WHERE g.archived=0 ORDER BY touched DESC, g.name";
@@ -279,6 +353,42 @@ mod tests {
         save_run(&mut c, None, 1, &r, 700).unwrap();
         let s = load_splits(&c, 1).unwrap();
         assert_eq!((s[0].pb, s[0].best), (None, Some(500)));
+    }
+
+    #[test]
+    fn journey_adds_up_over_days() {
+        let c = mem();
+        c.execute_batch("INSERT INTO journeys(id,game_id,name,started_at,updated_at,ended) VALUES(1,1,'Partie 1',0,0,0),(2,1,'Finie',0,0,1); INSERT INTO journey_days VALUES(1,'2020-01-01',5000,2);").unwrap();
+        add_journey(&c, 1, 3000, 0).unwrap();
+        add_journey(&c, 1, 1000, 0).unwrap();
+        undo_journey_death(&c, 1).unwrap(); // aucune mort aujourd'hui : c'est celle de la veille
+        let j = rows(&c, JOURNEYS, [1]).unwrap();
+        assert_eq!((j[0]["ms"].as_i64(), j[0]["deaths"].as_i64(), j[0]["days"].as_i64(), j[1]["ended"].as_i64()), (Some(9000), Some(1), Some(2), Some(1)));
+        let g = rows(&c, GAMES, []).unwrap();
+        assert_eq!((g[0]["deaths"].as_i64(), g[0]["discovery"].as_i64()), (Some(1), Some(9000)));
+        c.execute("DELETE FROM journeys WHERE id=1", []).unwrap();
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM journey_days", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn journey_follows_a_save() {
+        let c = mem();
+        c.execute_batch("INSERT INTO journeys(id,game_id,name,started_at,updated_at) VALUES(1,1,'P',0,0);").unwrap();
+        let day = 86_400_000;
+        let p = |at, ms, deaths| Counters { at, ms, deaths: Some(deaths) };
+        // Une copie incohérente (plus de temps que la partie) est ignorée.
+        link_journey(&c, 1, "f", &[p(20 * day, 5000, 1), p(10 * day, 9_000_000, 0), p(21 * day, 7000, 2)], p(21 * day + 60_000, 8000, 4)).unwrap();
+        assert_eq!(journey_total(&c, 1).unwrap(), (8000, 4));
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM journey_days", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        let t = 21 * day + 60_000;
+        follow_journey(&c, 1, p(t + 10_000, 17_000, 5), true).unwrap();
+        assert_eq!(journey_total(&c, 1).unwrap(), (17_000, 5));
+        follow_journey(&c, 1, p(t, 8000, 4), true).unwrap(); // vieux point rechargé
+        follow_journey(&c, 1, p(t + 10_000, 17_000, 5), true).unwrap(); // puis le récent
+        assert_eq!(journey_total(&c, 1).unwrap(), (17_000, 5));
+        follow_journey(&c, 1, p(t + 60_000, 40_000, 9), false).unwrap(); // practice
+        follow_journey(&c, 1, p(t + 70_000, 48_000, 10), true).unwrap();
+        assert_eq!(journey_total(&c, 1).unwrap(), (25_000, 6));
     }
 
     #[test]

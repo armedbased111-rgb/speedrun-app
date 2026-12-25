@@ -50,7 +50,7 @@ function tickLive(root) {
   const s = live.s;
   if (!s) return;
   const t = live.elapsed();
-  for (const el of root.querySelectorAll('[data-t]')) el.textContent = fmt(t, s.ticking ? 1 : 2);
+  for (const el of root.querySelectorAll('[data-t]')) el.textContent = fmt(t, s.kind === 'discovery' ? 0 : s.ticking ? 1 : 2);
   const bar = root.querySelector('[data-cur]');
   if (!bar || s.kind !== 'run') return;
   const cur = s.splits.findIndex(x => !x.done), from = s.splits.slice(0, Math.max(0, cur)).findLast(x => x.time != null)?.time ?? 0, pb = s.splits[cur]?.pb;
@@ -81,7 +81,9 @@ const keyName = k => k.split('+').map(p => {
 
 /** Les commandes utiles à cet instant : [action, libellé]. Partagé par la barre, le Focus et l'overlay. */
 function commands(s) {
-  const run = s.kind === 'run';
+  const run = s.kind === 'run', next = s.zones?.length > 1;
+  if (s.linked) return [s.byHand && ['death', 'Mort'], s.byHand && ['undo', 'Annuler la mort'], ['end', 'Terminer']].filter(Boolean);
+  if (s.kind === 'discovery') return [['split', { ready: 'Départ', running: 'Pause', paused: 'Reprendre' }[s.status]], ['death', 'Mort'], ['undo', 'Annuler la mort'], ['end', 'Terminer']];
   return [['split', s.status === 'ready' ? 'Départ' : s.status === 'paused' ? 'Reprendre' : run ? 'Split' : 'Réussi'], ['death', 'Mort'], ['undo', 'Annuler'],
-    run && ['skip', 'Sauter le split'], run && ['pause', 'Pause'], s.saves && ['save', 'Enregistrer un point'], s.saves && ['load', 'Recharger le point'], ['reset', 'Remettre à zéro'], ['end', 'Terminer']].filter(Boolean);
+    run && ['skip', 'Sauter le split'], next && ['skip', 'Zone suivante'], run && ['pause', 'Pause'], s.saves && ['save', 'Enregistrer un point'], s.saves && ['load', 'Recharger le point'], ['reset', 'Remettre à zéro'], ['end', 'Terminer']].filter(Boolean);
 }

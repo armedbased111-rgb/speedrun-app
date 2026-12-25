@@ -10,16 +10,25 @@ App locale pour s'entraîner et speedrunner : bibliothèque de jeux, splitter, e
 
 Tout reste sur ton PC : pas de compte, pas d'envoi de données.
 
+## Trois modes
+
+- **Run** : splits, record, écarts.
+- **Découverte** : ta première partie sur un jeu. Le chrono démarre et s'arrête avec le jeu, jour après jour.
+  Mortal Shell 2 : temps et morts lus dans la sauvegarde. Elden Ring : temps lu, morts à la touche. Autres jeux : chrono, morts à la touche.
+- **Practice** : un boss, ou plusieurs zones en boucle. On passe à la suivante après 1, 2, 3 ou 5 réussites d'affilée.
+
+Les sauvegardes suivies sont seulement lues, jamais modifiées.
+
 ## Touches (modifiables dans Réglages, actives pendant une session)
 
 | Touche | Action |
 |---|---|
-| Pavé 1 | Départ, puis split |
+| Pavé 1 | Départ, puis split (ou réussi, ou pause en découverte) |
 | Pavé 2 | Mort |
-| Pavé 3 / 4 | Annuler / sauter un split |
+| Pavé 3 / 4 | Annuler / sauter un split ou une zone |
 | Pavé 5 | Pause |
 | Pavé 9 | Remettre à zéro |
-| Pavé + / − | Enregistrer / recharger un point (entraînement) |
+| Pavé + / − | Enregistrer / recharger un point (practice) |
 | Pavé 0 / 7 | Épingler l'overlay / détails |
 | Ctrl + Pavé 9 | Terminer la session |
 

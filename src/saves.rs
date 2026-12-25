@@ -1,7 +1,7 @@
 //! Points de sauvegarde : un point = tous les fichiers suivis du jeu, copiés ensemble.
 //! Règle : rien n'est écrasé sans qu'une copie de l'état actuel ait été faite et vérifiée juste avant.
 use serde::Serialize;
-use std::{collections::BTreeSet, fs, io, path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
+use std::{collections::BTreeSet, fs, io::{self, Read, Seek}, path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
 
 const MAX_FILES: usize = 300;
 const MAX_BYTES: u64 = 1 << 30;
@@ -114,6 +114,81 @@ fn put(from: &Path, dir: &Path, files: &[Entry]) -> Result<(), String> {
     r
 }
 
+/// Temps de jeu (ms) et morts écrits par le jeu dans sa sauvegarde Unreal. Vérifié sur Mortal Shell 2.
+pub fn counters(b: &[u8]) -> Option<(i64, Option<i64>)> {
+    if !b.starts_with(b"GVAS") { return None; }
+    let float = |n| property(b, n, "FloatProperty").map(|v| f32::from_le_bytes(v) as f64);
+    let s = float("TotalPlayTimeSeconds").filter(|s| (0.0..4e7).contains(s))?;
+    let deaths = property(b, "TotalDeaths", "IntProperty").map(|v| (i32::from_le_bytes(v) as i64).max(0));
+    Some(((s * 1000.0) as i64, deaths))
+}
+
+/// nom\0, longueur du type, type\0, 8 octets de taille, 1 drapeau, puis la valeur.
+fn property(b: &[u8], name: &str, kind: &str) -> Option<[u8; 4]> {
+    let mut key = [name.as_bytes(), &[0]].concat();
+    key.extend((kind.len() as i32 + 1).to_le_bytes());
+    key.extend([kind.as_bytes(), &[0]].concat());
+    let at = b.windows(key.len()).position(|w| w == key)? + key.len() + 9;
+    b.get(at..at + 4)?.try_into().ok()
+}
+
+pub fn modified(p: &Path) -> Option<i64> {
+    Some(p.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as i64)
+}
+
+/// key : le fichier, plus « |n » quand il contient plusieurs personnages.
+pub struct Party { pub key: String, pub file: PathBuf, pub slot: String, pub name: Option<String>, pub level: Option<u32>, pub at: i64, pub ms: i64, pub deaths: Option<i64> }
+
+/// Elden Ring : dix personnages dans un fichier. Vérifié sur une vraie sauvegarde ; les morts n'ont pas de place fixe, on ne les lit pas.
+const ER_HEADS: u64 = 0x1901D04;
+const ER_HEAD: usize = 0x24C;
+
+fn elden_ring(f: &mut fs::File) -> Option<Vec<(usize, String, u32, i64)>> {
+    let mut b = vec![0u8; 10 + 10 * ER_HEAD];
+    f.seek(io::SeekFrom::Start(ER_HEADS)).ok()?;
+    f.read_exact(&mut b).ok()?;
+    Some((0..10).filter(|i| b[*i] == 1).filter_map(|i| {
+        let h = &b[10 + i * ER_HEAD..];
+        let name: Vec<u16> = h[..32].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+        let n = |o: usize| u32::from_le_bytes([h[o], h[o + 1], h[o + 2], h[o + 3]]);
+        let (level, secs) = (n(0x22), n(0x26));
+        ((1..=713).contains(&level) && secs < 40_000_000).then(|| (i, String::from_utf16_lossy(&name), level, secs as i64 * 1000))
+    }).collect())
+}
+
+/// Les parties lisibles d'un fichier. Vide si on ne connaît pas ce jeu, ou s'il est en train d'écrire.
+pub fn read(file: &Path) -> Vec<Party> {
+    let go = || -> Option<Vec<Party>> {
+        let at = modified(file)?;
+        let mut f = fs::File::open(file).ok()?;
+        let mut head = [0u8; 16];
+        f.read_exact(&mut head).ok()?;
+        let key = file.to_string_lossy().into_owned();
+        if &head[..4] == b"BND4" && head[12] == 12 && f.metadata().ok()?.len() > 0x1960000 {
+            return Some(elden_ring(&mut f)?.into_iter().map(|(i, name, level, ms)| Party {
+                key: format!("{key}|{i}"), file: file.into(), slot: format!("{i}{name}"), name: Some(name), level: Some(level), at, ms, deaths: None }).collect());
+        }
+        if &head[..4] != b"GVAS" { return None; }
+        let (ms, deaths) = counters(&fs::read(file).ok()?)?;
+        let slot = file.file_name()?.to_string_lossy().chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+        Some(vec![Party { key, file: file.into(), slot, name: None, level: None, at, ms, deaths }])
+    };
+    go().unwrap_or_default()
+}
+
+pub fn key_file(key: &str) -> &Path { Path::new(key.split('|').next().unwrap_or(key)) }
+
+/// Tous les fichiers du dossier dont on sait lire le temps de jeu.
+pub fn parties(dir: &Path) -> Vec<Party> {
+    list(dir).unwrap_or_default().iter().filter(|e| e.size < 50_000_000).flat_map(|e| read(&dir.join(&e.rel))).collect()
+}
+
+/// Une copie gardée par le jeu, pas la partie elle-même.
+pub fn is_copy(p: &Path) -> bool {
+    let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    ["backup", "lastgood", ".bak", "demo_"].iter().any(|w| n.contains(w))
+}
+
 pub struct Roots { pub roaming: PathBuf, pub local: PathBuf, pub documents: PathBuf }
 
 fn norm(s: &str) -> String { s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect() }
@@ -210,6 +285,36 @@ mod tests {
         assert_eq!(suggest("C:\\J\\eldenring.exe", "ELDEN RING", &r), [r.roaming.join("EldenRing")]);
         let shim = t.0.join("jeu/b1.exe");
         assert_eq!(suggest(&shim.to_string_lossy(), "Wukong", &r), [t.0.join("jeu/b1/Saved/SaveGames")]);
+    }
+
+    #[test]
+    fn reads_the_game_clock() {
+        let prop = |n: &str, k: &str, v: [u8; 4]| [n.as_bytes(), &[0], &(k.len() as i32 + 1).to_le_bytes(), k.as_bytes(), &[0, 0, 0, 0, 0, 4, 0, 0, 0, 0], &v].concat();
+        let b = [b"GVAS....TotalDeaths\0\x05\0\0\0None\0".to_vec(), prop("TotalPlayTimeSeconds", "FloatProperty", 20476.5f32.to_le_bytes()), prop("TotalDeaths", "IntProperty", 28i32.to_le_bytes())].concat();
+        assert_eq!(counters(&b), Some((20_476_500, Some(28))));
+        assert_eq!((counters(&b[4..]), counters(&b[..60])), (None, None));
+        assert!(is_copy(Path::new("a/WorldState_Backup_1_0.sav")) && is_copy(Path::new("WorldState_1.sav.bak")) && !is_copy(Path::new("Backup/WorldState_1.sav")));
+    }
+
+    #[test]
+    fn reads_elden_ring_characters() {
+        let t = tmp("er");
+        let mut b = vec![0u8; 0x1960001];
+        b[..4].copy_from_slice(b"BND4");
+        b[12] = 12;
+        let at = ER_HEADS as usize;
+        b[at + 3] = 1;
+        let h = at + 10 + 3 * ER_HEAD;
+        for (i, c) in "Élu".encode_utf16().enumerate() { b[h + i * 2..h + i * 2 + 2].copy_from_slice(&c.to_le_bytes()); }
+        b[h + 0x22] = 42;
+        b[h + 0x26..h + 0x2A].copy_from_slice(&3600u32.to_le_bytes());
+        let f = t.0.join("ER0000.sl2");
+        fs::write(&f, &b).unwrap();
+        let p = super::read(&f);
+        assert_eq!((p.len(), p[0].name.as_deref(), p[0].level, p[0].ms, p[0].deaths), (1, Some("Élu"), Some(42), 3_600_000, None));
+        assert!(p[0].key.ends_with("ER0000.sl2|3") && key_file(&p[0].key) == f);
+        fs::write(&f, b"BND4").unwrap();
+        assert!(super::read(&f).is_empty());
     }
 
     #[test]

@@ -12,6 +12,9 @@ function rows(splits) {
     h('span', {}, x.done ? x.time == null ? 'sauté' : fmt(x.time, 0) : fmt(x.pb, 0)))));
 }
 
+/** 5 zones au plus, autour de celle en cours. */
+const around = zones => { const from = Math.max(0, Math.min(zones.findIndex(z => z.now) - 2, zones.length - 5)); return zones.slice(from, from + 5); };
+
 /** Une rangée de chiffres : la valeur, et ce que c'est dessous. */
 const figures = list => h('div.figures', {}, list.map(([value, label, cls = '']) => h('div', {}, h('b' + cls, {}, value), h('small', {}, label))));
 const word = (n, w) => `${w}${n > 1 ? 's' : ''}`;
@@ -22,6 +25,10 @@ function panel(s) {
     return h('div.panel', {}, figures([[s.deaths, word(s.deaths, 'mort')], ['nº ' + s.number, 'run'], [s.finished, word(s.finished, 'terminée')]]),
       track(s.splits), rows(s.splits), cur?.note && h('p', {}, cur.note));
   }
+  if (s.kind === 'discovery') return h('div.panel', {}, h('b', {}, s.title), figures([[s.deaths, word(s.deaths, 'mort')], [s.days, word(s.days, 'jour')], [dur((s.today + live.elapsed() - s.elapsed) / 1000), "aujourd'hui"]]));
+  if (s.zones.length > 1) return h('div.panel', {}, figures([[s.tries, word(s.tries, 'essai')], [pct(s.wins, s.tries), 'réussite'], [s.laps, word(s.laps, 'tour')]]),
+    h('div.splits', {}, around(s.zones).map(z => h('div' + (z.now ? '.now' : z.tries ? '.done' : ''), {}, h('span', {}, z.name), h('small', {}, z.now && s.goal > 1 ? `${s.streak}/${s.goal} d'affilée` : ''), h('b'), h('span', {}, z.tries ? `${z.wins}/${z.tries}` : '–')))),
+    s.note && h('p', {}, s.note));
   const lost = s.tries - s.wins;
   return h('div.panel', {}, h('b', {}, s.title), figures([[s.tries, word(s.tries, 'essai')], [lost, word(lost, 'mort')], [pct(s.wins, s.tries), 'réussite']]),
     h('small', {}, `Depuis le début : ${s.all.wins}/${s.all.tries} (${pct(s.all.wins, s.all.tries)}) · Meilleur ${fmt(s.all.best)}`), s.note && h('p', {}, s.note));
@@ -30,7 +37,7 @@ function panel(s) {
 const SHORT = { save: 'Sauver', load: 'Recharger', skip: 'Sauter', reset: 'Zéro', overlay: 'Détails', help: 'Épingler' };
 /** Les commandes vivent dans la pastille du chrono : elle s'étire pour les montrer. La principale touche le temps. */
 const cmds = s => h('div.cmds', { inert: !open }, h('div', {}, [...commands(s), ['overlay'], ['help']].map(([a, label], i) =>
-  h('button' + (a === 'split' ? '.main' : ''), { style: `--i:${i}`, onclick: () => invoke('action', { name: a }) }, SHORT[a] ?? label, h('kbd', {}, keyName(s.keys[a]))))));
+  h('button' + (a === 'split' ? '.main' : ''), { style: `--i:${i}`, onclick: () => invoke('action', { name: a }) }, a === 'skip' && s.zones ? 'Suivant' : a === 'undo' ? 'Annuler' : SHORT[a] ?? label, h('kbd', {}, keyName(s.keys[a]))))));
 
 /** Dit à Rust quelle zone réagit à la souris : le chrono, plus ce qui est ouvert dessous. */
 function hot() {
@@ -69,7 +76,7 @@ function render(s) {
   pill = h('span.pill');
   const info = h('div.info', {}, note && h('div.panel.notice', {}, note), s.keyErrors.length > 0 && h('div.panel.bad', {}, `Touches prises par une autre app : ${s.keyErrors.join(', ')}`), s.overlay === 'full' && panel(s));
   look();
-  box.replaceChildren(h('div.time', { onpointerdown: drag }, cmds(s), h('b.' + s.status, { 'data-t': '' }), pill, s.kind === 'run' && s.deaths > 0 && h('span.pill.deaths', {}, `${s.deaths} ${word(s.deaths, 'mort')}`)),
+  box.replaceChildren(h('div.time', { onpointerdown: drag }, cmds(s), h('b.' + s.status, { 'data-t': '' }), pill, s.kind !== 'training' && s.deaths > 0 && h('span.pill.deaths', {}, `${s.deaths} ${word(s.deaths, 'mort')}`)),
     ...(info.childNodes.length ? [info] : []));
   // Largeur mesurée une fois : c'est elle que la pastille anime.
   box.style.setProperty('--w', box.querySelector('.cmds > div').offsetWidth + 'px');
@@ -86,7 +93,8 @@ function tick() {
     const d = liveDelta(s);
     text = d ? fmtDelta(d.delta) : s.status === 'ready' ? 'prêt' : '';
     cls = !d ? '' : d.gold ? ' gold' : d.delta <= 0 ? ' good' : ' bad';
-  } else { text = `${s.wins}/${s.tries}`; cls = s.last == null ? '' : s.last ? ' good' : ' bad'; }
+  } else if (s.kind === 'discovery') { text = s.status === 'ready' ? 'prêt' : s.status === 'paused' ? 'pause' : ''; cls = ''; }
+  else { text = s.zones.length > 1 ? s.title + (s.goal > 1 ? ` ${s.streak}/${s.goal}` : '') : `${s.wins}/${s.tries}`; cls = s.last == null ? '' : s.last ? ' good' : ' bad'; }
   if (text + cls === sig) return;
   sig = text + cls; pill.textContent = text; pill.className = 'pill' + cls; pill.hidden = !text;
 }

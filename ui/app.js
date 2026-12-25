@@ -1,9 +1,9 @@
 const $ = id => document.getElementById(id);
 /** detail : la tuile ouverte · cat : catégorie choisie · from : tuile d'où l'on revient (pour l'animation) */
 const st = { page: 'all', id: null, detail: null, cat: null, from: null, lib: null, game: null, editing: false, focus: false };
-const LABELS = { split: 'Départ / split / réussi', death: 'Mort', undo: 'Annuler le dernier', skip: 'Sauter le split',
+const LABELS = { split: 'Départ / split / réussi / pause en découverte', death: 'Mort', undo: 'Annuler le dernier', skip: 'Sauter le split / zone suivante',
   pause: 'Pause', reset: 'Remettre à zéro', overlay: 'Overlay minimal / complet', help: 'Afficher les commandes en jeu', end: 'Terminer la session',
-  save: 'Enregistrer un point (entraînement)', load: 'Recharger le point (entraînement)' };
+  save: 'Enregistrer un point (practice)', load: 'Recharger le point (practice)' };
 
 const night = () => !!localStorage.night;
 const theme = () => setNight(night());
@@ -112,7 +112,7 @@ async function allView() {
   const launch = btn('Lancer', () => call('launch_game', { id: last.id }), '.white');
   return h('div.mosaic.home', {},
     tile(() => go('game', last.id), '.hero', st.lib.running.includes(last.id) ? 'En jeu' : 'Reprendre', last.name,
-      pb ? `Record ${pb.category} : ${fmt(pb.pb)}` : 'Pas encore de record', st.lib.running.includes(last.id) ? null : launch),
+      pb ? `Record ${pb.category} : ${fmt(pb.pb)}` : last.discovery ? `Découverte : ${dur(last.discovery / 1000)}` : 'Pas encore de record', st.lib.running.includes(last.id) ? null : launch),
     tile(() => w ? go('game', w.game_id, 'weak') : go('game', last.id), '.ink', 'À bosser en premier', w ? fmtDelta(w.loss) : '–', w ? `${w.name}, ${w.game}` : 'Après deux runs, ton point faible apparaît ici'),
     tile(() => b ? go('game', b.game_id, b.tries ? 'train' : 'record') : go('game', last.id, 'train'), '', 'Le boss qui te tue le plus', b?.deaths ? plural(b.deaths, 'mort') : '–', b?.deaths ? `${b.name}, ${b.game}` : 'Aucune mort comptée'),
     rank('Records', o.records.length > 1 ? 'Le plus récent en haut' : '', o.records.map(r => line(() => go('game', r.game_id, 'record', r.category_id), icon({ icon: r.icon, name: r.game }),
@@ -121,10 +121,10 @@ async function allView() {
     tile(null, '.small', 'Temps de jeu', dur(sum('seconds')), plural(o.games.length, 'jeu').replace('jeus', 'jeux')),
     tile(null, '.small', 'Runs', String(sum('runs')), `${sum('done')} terminée${sum('done') > 1 ? 's' : ''}`),
     tile(null, '.small', 'Morts', String(sum('deaths')), plural(sum('tries'), 'essai')),
-    tile(null, '.small', 'Boss battus', String(sum('beaten')), 'en entraînement'),
+    tile(null, '.small', 'Boss battus', String(sum('beaten')), 'en practice'),
     rank('Classement des boss', o.bosses.length > 1 ? 'Du plus meurtrier au moins meurtrier' : '', o.bosses.map((x, i) => line(() => go('game', x.game_id, x.tries ? 'train' : 'record'), h('i.pos', {}, String(i + 1)),
       two(x.name, x.game), h('b.time-cell', {}, plural(x.deaths, 'mort')), h('span', {}, x.tries ? `${pct(x.wins, x.tries)} de réussite` : 'en run'), h('small', {}, x.tries ? plural(x.tries, 'essai') : ''), h('small', {}, x.best ? `meilleur ${fmt(x.best, 1)}` : ''))),
-      "Lance un entraînement ou une run, et compte tes morts avec Pavé 2 : le classement se fait tout seul."),
+      "Lance une practice ou une run, et compte tes morts avec Pavé 2 : le classement se fait tout seul."),
     rank('Tes jeux', '', [...o.games].sort((a, b) => b.seconds - a.seconds).map((g, i) => line(() => go('game', g.id), h('i.pos', {}, String(i + 1)), h('span.two.with', {}, icon(g), h('b', {}, g.name)),
       h('b.time-cell', {}, dur(g.seconds)), h('span', {}, plural(g.runs, 'run')), h('small', {}, plural(g.deaths, 'mort')), h('small', {}, `${g.beaten} boss battu${g.beaten > 1 ? 's' : ''}`)))),
     h('div.span', {}, h('h2', {}, 'Jour par jour'), dayTable(o.days.slice(0, 21), true)));
@@ -154,29 +154,60 @@ const viewToggle = () => h('div.toggle', {}, btn('Mosaïque', () => st.focus && 
 const catPills = g => g.categories.length > 1 && h('div.pills', {}, g.categories.map(c =>
   btn(c.name, () => { st.cat = c.id; refresh(); }, c === category(g) ? '.on' : '')));
 
+// ---------- Les trois modes ----------
+const MODES = { run: 'Run', discover: 'Découverte', practice: 'Practice' };
+const KIND = { run: 'run', discovery: 'discover', training: 'practice' };
+/** Le mode suit la session ouverte, sinon le dernier choisi ; un jeu sans catégorie s'ouvre en découverte. */
+const modeOf = g => live.s?.gameId === g.id ? KIND[live.s.kind] : MODES[localStorage['mode' + g.id]] ? localStorage['mode' + g.id] : g.categories.length ? 'run' : 'discover';
+const modePills = g => h('div.toggle.modes', { role: 'group', ariaLabel: 'Mode' }, Object.entries(MODES).map(([k, l]) =>
+  h('button' + (modeOf(g) === k ? '.on' : ''), { disabled: live.s?.gameId === g.id, onclick: () => { localStorage['mode' + g.id] = k; refresh(); } }, l)));
+/** La boucle choisie, sans les zones retirées depuis. */
+function loopOf(g) {
+  const p = g.practice ?? {}, ids = (p.ids ?? []).filter(id => g.targets.some(t => t.id === id));
+  return { ids, goal: p.goal ?? 1, auto: !!p.auto };
+}
+const startLoop = g => { const l = loopOf(g); return call('start_practice', { targets: l.ids, goal: l.goal, auto: l.auto }); };
+const startJourney = (g, j) => call('start_discovery', { game: g.id, id: j?.id ?? null });
+
+/** Ce que le mode choisi montre en grand, et son bouton : partagé par la tuile bleue et le Focus. */
+function lead(g) {
+  const c = category(g), mode = modeOf(g), s = live.s?.gameId === g.id ? live.s : null;
+  if (mode === 'discover') {
+    const j = s ? g.journeys.find(x => x.id === s.journey) : g.journeys.find(x => !x.ended);
+    return { key: 'discover', title: j ? `Découverte, ${j.name}` : 'Découverte', big: j ? fmt(j.ms, 0) : null, words: 'Suis ta partie en cours', clock: !!s,
+      sub: j ? `${plural(s ? s.deaths : j.deaths, 'mort')}, ${plural(j.days, 'jour')} de jeu` : 'Le temps et les morts suivent ta sauvegarde', start: j ? [j.ms ? 'Continuer' : 'Commencer', () => startJourney(g, j)] : ['Choisir ma partie', () => { st.focus = false; open('discover'); }] };
+  }
+  if (mode === 'practice') {
+    const l = loopOf(g), names = l.ids.map(id => g.targets.find(t => t.id === id).name);
+    return { key: 'train', title: names.length ? 'Practice en boucle' : 'Practice', big: null, words: s ? s.title : names.length ? names.join(', ') : 'Choisis tes boss et tes zones',
+      sub: s ? `${s.wins} sur ${plural(s.tries, 'essai')} cette session` : names.length ? `Suivant après ${plural(l.goal, 'réussite')}${l.goal > 1 ? " d'affilée" : ''}` : 'Ils tournent en boucle',
+      start: names.length ? ['Démarrer', () => startLoop(g)] : ['Choisir', () => { st.focus = false; open('train'); }] };
+  }
+  return c ? { key: 'record', title: `Record ${c.name}`, big: fmt(c.pb), sub: `${plural(c.runs, 'run')}, ${plural(c.done, 'terminée')}`, start: ['Démarrer', () => startRun(c)] }
+    : { key: null, title: 'Première étape', big: null, words: 'Crée ta première catégorie', sub: '', start: ['Nouvelle catégorie', () => { st.focus = false; focusView(); editCategory(g, null); }] };
+}
+
 /** Une tuile entière est cliquable ; ses propres boutons restent au-dessus. */
 function tile(key, cls, title, big, sub, extra) {
-  const t = h('div.tile' + cls, {}, h('div.row', {}, h('span', {}, title), extra), big != null && h('div.big', {}, big), sub && h('div.under', {}, sub));
+  const t = h('div.tile' + cls, {}, h('div.row', {}, h('span', {}, title), extra), big != null && (big.nodeType ? big : h('div.big', {}, big)), sub && h('div.under', {}, sub));
   if (key) t.prepend(h('button.cover', { ariaLabel: `Ouvrir : ${title}`, onclick: () => typeof key === 'function' ? key() : open(key, t) }));
-  if (st.from && st.from === key && cls !== '.wide') t.style.viewTransitionName = 'tile';
+  if (st.from && st.from === key && cls !== '.wide') { t.style.viewTransitionName = 'tile'; st.from = null; }
   return t;
 }
 
 function mosaic(g) {
-  const c = category(g), s = live.s?.gameId === g.id && live.s.kind === 'run' && live.s.category === c?.id ? live.s : null;
+  const m = lead(g), c = category(g), s = live.s?.gameId === g.id && live.s.kind === 'run' && live.s.category === c?.id ? live.s : null;
   const w = g.weak[0], tr = g.targets.reduce((a, t) => !a || t.tries > a.tries ? t : a, null), last = g.runs[s && s.status !== 'ready' ? 1 : 0], today = g.days[0];
   const points = g.saves.filter(p => !p.auto);
   const cells = s ? s.splits : c?.splits ?? [], cur = s ? s.splits.findIndex(x => !x.done) : -1;
   return [h('header', {}, icon(g), h('h1', {}, g.name), h('div.actions', {}, viewToggle(), btn('Lancer le jeu', () => call('launch_game', { id: g.id })))),
-    catPills(g),
+    h('div.pills', {}, modePills(g), modeOf(g) === 'run' && catPills(g)),
     h('div.mosaic', {},
-      c ? tile('record', '.hero', `Record ${c.name}`, fmt(c.pb), `${plural(c.runs, 'run')}, ${plural(c.done, 'terminée')}`,
-          live.s ? null : btn('Démarrer', () => startRun(c), '.white'))
-        : h('div.tile.hero', {}, h('div.row', {}, h('span', {}, 'Première étape')), h('div.big.words', {}, 'Crée ta première catégorie'),
-          h('div', {}, btn('Nouvelle catégorie', () => editCategory(g, null), '.white'))),
+      tile(m.key, '.hero', m.title, m.big != null ? h('div.big', m.clock ? { 'data-t': '' } : {}, m.big) : h('div.big.words', {}, m.words), m.sub,
+        live.s ? null : btn(...m.start, '.white')),
       tile('weak', '.ink', 'À bosser', w ? fmtDelta(w.loss) : '–', w ? w.name : 'Après deux runs, ton point faible apparaît ici'),
-      tile('train', '', tr ? `Réussite sur ${tr.name}` : 'Entraînement', tr ? pct(tr.wins, tr.tries) : '–', tr ? tr.tries ? `${tr.wins} sur ${plural(tr.tries, 'essai')}` : 'Aucun essai' : 'Ajoute un boss ou un passage'),
-      cells.length > 0 && tile('record', '.wide', s ? s.status === 'finished' ? 'Run terminée' : 'Run en cours' : 'Splits', null,
+      tile('train', '', tr ? `Réussite sur ${tr.name}` : 'Practice', tr ? pct(tr.wins, tr.tries) : '–', tr ? tr.tries ? `${tr.wins} sur ${plural(tr.tries, 'essai')}` : 'Aucun essai' : 'Ajoute un boss ou un passage'),
+      modeOf(g) === 'run' && cells.length > 0 && tile('record', '.wide', s ? s.status === 'finished' ? 'Run terminée' : 'Run en cours' : 'Splits', null,
         h('div.cells', {}, cells.map((x, i) => h('div' + (i === cur ? '.now' : ''), {}, h('small', { title: x.name }, x.name),
           s && x.done ? h('b.' + (x.delta == null ? 'none' : x.delta <= 0 ? 'good' : 'bad'), {}, x.delta == null ? fmt(x.time, 0) : fmtDelta(x.delta)) : h('b', {}, fmt(x.pb, 0))))),
         s && h('b', { 'data-t': '' })),
@@ -198,7 +229,8 @@ const DETAILS = {
     table(['Passage', 'Catégorie', 'Perte moyenne', 'Meilleur', ''], g.weak.map(w => [w.name, w.category, h('b.bad', {}, fmtDelta(w.loss)), fmt(w.best),
       btn("S'entraîner", async () => { if (await call('save_target', { id: null, game: g.id, name: w.name, note: '' })) open('train'); })]),
     'Il faut au moins deux passages sur un split pour mesurer ce que tu y perds.')]],
-  train: ['Entraînement', g => [!g.targets.length && h('p.empty', {}, 'Rien à travailler pour le moment. Ajoute un boss ou un passage.'),
+  discover: ['Découverte', discoverView],
+  train: ['Practice', g => [loopView(g), !g.targets.length && h('p.empty', {}, 'Rien à travailler pour le moment. Ajoute un boss ou un passage.'),
     g.targets.map(t => h('section.card', {},
       h('div.cardhead', {}, h('h2', {}, t.name), h('div.actions', {}, btn('Démarrer', () => call('start_training', { target: t.id }), '.main'), btn('Modifier', () => editTarget(g, t)), remove('target', t.id))),
       h('p.stats', {}, `${plural(t.tries, 'essai')} · Réussite `, h('b', {}, pct(t.wins, t.tries)),
@@ -215,6 +247,47 @@ const DETAILS = {
 function detailView(g) {
   const [title, body] = DETAILS[st.detail];
   return h('div.detail', {}, h('div.cardhead', {}, h('h1', {}, title), btn('← ' + g.name, back)), body(g));
+}
+function discoverView(g) {
+  const open = live.s?.kind === 'discovery' ? live.s.journey : null;
+  const save = (j, name, ended) => call('save_journey', { id: j.id, name, ended });
+  return [h('p.hint', {}, 'Pour la première fois où tu fais un jeu : pas de split. Le chrono démarre quand tu lances le jeu, s’arrête quand tu le quittes, et reprend les jours suivants.'),
+    g.journeys.map(j => {
+      const name = h('input.bare', { value: j.name, ariaLabel: 'Nom de la partie', disabled: j.id === open });
+      name.onfocus = () => st.editing = true; name.onblur = () => st.editing = false; name.onchange = () => save(j, name.value, !!j.ended);
+      return h('section.card', {}, h('div.cardhead', {}, h('h2', {}, name), h('div.actions', {},
+          j.id === open ? h('span.pill', {}, 'En cours') : [!j.ended && btn(j.ms ? 'Continuer' : 'Commencer', () => startJourney(g, j), '.main'),
+            !j.ended && btn('Démarre avec le jeu', async () => { await call('set_follow', { id: j.id, on: !j.follow }); refresh(); }, j.follow ? '.picked' : ''), btn(j.ended ? 'Rouvrir' : 'Partie finie', async () => { await save(j, name.value, !j.ended); refresh(); }), sure('Supprimer', async () => { await call('delete_journey', { id: j.id }); refresh(); })])),
+        h('p.stats', {}, j.ended ? 'Finie en ' : 'Temps ', h('b', {}, fmt(j.ms, 0)), ' · ', h('b', {}, plural(j.deaths, 'mort')), ` · ${plural(j.days, 'jour')} de jeu, commencée le ${new Date(j.started + 'T12:00').toLocaleDateString('fr-FR')}`, j.save_file && ` · Suit ${j.save_file.split('|')[0].split('\\').pop()}`),
+        j.days > 0 && h('table', {}, h('thead', {}, h('tr', {}, ['Jour', 'Temps', 'Morts'].map(x => h('th', {}, x)))), h('tbody', {}, g.journey_days.filter(d => d.journey_id === j.id).map(d => h('tr', {},
+          h('td', {}, new Date(d.day + 'T12:00').toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })), h('td', {}, fmt(d.ms, 0)), h('td', {}, String(d.deaths)))))));
+    }),
+    sourcesView(g), btn('+ Partie au chrono, sans sauvegarde', () => startJourney(g, null))];
+}
+/** Les parties trouvées dans les sauvegardes et pas encore suivies. Se remplit après coup : lecture du disque. */
+function sourcesView(g) {
+  const root = h('div.sources');
+  call('journey_sources', { game: g.id }).then(list => {
+    if (!Array.isArray(list)) return;
+    if (!list.length) return g.journeys.length || root.replaceChildren(h('p.empty', {}, 'Aucune sauvegarde lisible trouvée pour ce jeu. Tu peux quand même suivre ta partie au chrono.'));
+    root.replaceChildren(...list.map(p => h('div.cand', {}, h('div', {}, h('b', {}, [p.who && `${p.who}, niveau ${p.level}`, `${dur(p.ms / 1000)} de jeu`, p.deaths != null && plural(p.deaths, 'mort')].filter(Boolean).join(', ')),
+        h('small', {}, `${p.name}, sauvegardée le ${new Date(p.at).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}`)),
+      btn('Suivre cette partie', async () => { if (await call('follow_save', { game: g.id, key: p.key })) { toast('Partie suivie. Le chrono démarre avec le jeu.'); refresh(); } }, '.main'))));
+  });
+  return root;
+}
+
+/** Choix de la boucle : les zones s'enchaînent dans l'ordre où on les touche. */
+function loopView(g) {
+  if (!g.targets.length) return null;
+  const l = loopOf(g);
+  const set = async change => { await call('save_practice', { game: g.id, value: { ...l, ...change } }); refresh(); };
+  const choice = (label, key, options) => h('div.row.choice', {}, h('span', {}, label), h('div.toggle', {}, options.map(([v, t]) => btn(t, () => set({ [key]: v }), l[key] === v ? '.on' : ''))));
+  return h('section.card.loop', {}, h('div.cardhead', {}, h('h2', {}, 'En boucle'), l.ids.length > 0 && btn('Démarrer la boucle', () => startLoop(g), '.main')),
+    h('p.hint', {}, "Touche les boss et les zones à enchaîner, dans l'ordre que tu veux. Après la dernière, ça repart à la première."),
+    h('div.pills', {}, g.targets.map(t => { const n = l.ids.indexOf(t.id); return h('button' + (n < 0 ? '' : '.on'), { ariaPressed: String(n >= 0), onclick: () => set({ ids: n < 0 ? [...l.ids, t.id] : l.ids.filter(x => x !== t.id) }) }, n < 0 ? t.name : `${n + 1}. ${t.name}`); })),
+    choice('Zone suivante après', 'goal', [[1, '1 réussite'], [2, "2 d'affilée"], [3, "3 d'affilée"], [5, "5 d'affilée"]]),
+    choice("Chrono de l'essai suivant", 'auto', [[false, 'Je le lance'], [true, 'Repart tout seul']]));
 }
 const megas = b => b < 1e6 ? Math.max(1, Math.round(b / 1e3)) + ' Ko' : (b / 1e6).toFixed(1).replace('.', ',') + ' Mo';
 /** Rend tout de suite, puis se remplit : la liste des fichiers se lit sur le disque. */
@@ -303,29 +376,31 @@ function notesView(g) {
 
 // ---------- Focus ----------
 /** Boutons de session ; la touche est écrite dans le Focus, en infobulle dans la barre où la place manque. */
-const controls = (s, keys) => commands(s).filter(([a]) => keys || a !== 'skip').map(([a, label]) =>
+const controls = (s, keys) => commands(s).filter(([a]) => keys || a !== 'skip' || s.zones).map(([a, label]) =>
   h('button' + (a === 'split' ? '.main' : ''), { title: keyName(s.keys[a]), onclick: () => call('action', { name: a }) }, label, keys && h('kbd', {}, keyName(s.keys[a]))));
 function focusView() {
   const on = st.focus && st.page === 'game', g = st.game;
   document.body.classList.toggle('focused', on);
   if (!on) return $('focus').replaceChildren();
-  const s = live.s?.gameId === g.id ? live.s : null, c = category(g);
+  const s = live.s?.gameId === g.id ? live.s : null, c = category(g), m = lead(g);
   let top, big, under, bottom;
   if (s?.kind === 'run') {
     const cur = s.splits.find(x => !x.done), last = s.splits.findLast(x => x.delta != null);
     top = cur ? cur.name : 'Run terminée'; bottom = track(s.splits, true);
     under = last ? h('span.pill' + (last.gold ? '.gold' : last.delta <= 0 ? '.good' : '.bad'), {}, `${fmtDelta(last.delta)} sur ${last.name}`) : h('span.pill', {}, plural(s.deaths, 'mort'));
+  } else if (s?.kind === 'discovery') {
+    top = m.title; under = h('span.pill', {}, plural(s.deaths, 'mort'));
   } else if (s) {
     top = s.title; under = h('span.pill' + (s.last == null ? '' : s.last ? '.good' : '.bad'), {}, `${s.wins} sur ${plural(s.tries, 'essai')} cette session`);
     bottom = s.note && h('p.note', {}, s.note);
   } else {
-    top = c ? `Record ${c.name}` : 'Aucune catégorie'; big = fmt(c?.pb); under = c && plural(c.runs, 'run');
-    bottom = c && track(c.splits, true);
+    top = m.title; big = m.big ?? h('span.words', {}, m.words); under = m.sub;
+    bottom = modeOf(g) === 'run' && c && track(c.splits, true);
   }
   $('focus').replaceChildren(
     h('div.row', {}, h('b', {}, g.name), viewToggle()),
     h('div.mid', {}, h('h2', {}, top), s ? h('div.giant', { 'data-t': '' }) : h('div.giant', {}, big), h('div', {}, under)),
-    h('div', {}, bottom), h('div.dock', {}, s ? controls(s, true) : c ? [btn('Démarrer', () => startRun(c), '.main'), g.categories.length > 1 && catPills(g)] : btn('Créer une catégorie', () => { st.focus = false; focusView(); editCategory(g, null); }, '.main')));
+    h('div', {}, bottom), h('div.dock', {}, s ? controls(s, true) : [btn(...m.start, '.main'), modePills(g), modeOf(g) === 'run' && catPills(g)].filter(Boolean)));
   tickLive($('focus'));
 }
 
@@ -369,7 +444,7 @@ function settingsView() {
 // ---------- Session en cours ----------
 function bar(s) {
   live.set(s);
-  $('bar').replaceChildren(...(s ? [h('div.session', {}, h('span', {}, `${s.game} · ${s.title}`), h('b.clock', { 'data-t': '' }), h('div.actions', {}, controls(s))),
+  $('bar').replaceChildren(...(s ? [h('div.session', {}, h('span', {}, `${s.game} · ${s.title}${s.zones?.length > 1 && s.goal > 1 ? ` ${s.streak}/${s.goal}` : ''}`), h('b.clock', { 'data-t': '' }), h('div.actions', {}, controls(s))),
     s.keyErrors.length > 0 && h('p.bad', {}, `Touches prises par une autre app : ${s.keyErrors.join(', ')}. Change-les dans les réglages.`)].filter(Boolean) : []));
   tickLive(document);
 }

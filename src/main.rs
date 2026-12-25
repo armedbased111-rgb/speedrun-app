@@ -5,7 +5,7 @@ mod games;
 mod overlay;
 mod saves;
 
-use engine::{Run, Status};
+use engine::{Journey, Run, Status};
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -22,9 +22,39 @@ fn now() -> i64 {
     T0.get_or_init(Instant::now).elapsed().as_millis() as i64
 }
 
-struct Training { target: i64, since: Option<i64>, tries: Vec<(i64, bool)>, last: Option<(bool, Option<i64>)>, last_press: i64 }
+struct Zone { target: i64, name: String, note: String }
 
-enum Mode { Run { category: i64, run_id: Option<i64>, run: Run }, Training(Training) }
+/// Un essai, et où en était la boucle avant lui, pour pouvoir l'annuler.
+struct Try { id: i64, success: bool, at: usize, streak: i64, laps: i64 }
+
+/// Practice : une zone seule, ou plusieurs qui tournent en boucle.
+struct Training {
+    zones: Vec<Zone>, at: usize,
+    /// Réussites d'affilée sur la zone en cours, et combien il en faut pour passer à la suivante.
+    streak: i64, goal: i64, laps: i64,
+    /// L'essai suivant démarre tout seul.
+    auto: bool,
+    since: Option<i64>, tries: Vec<Try>, last: Option<(bool, Option<i64>)>, last_press: i64,
+}
+
+impl Training {
+    fn new(zones: Vec<Zone>, goal: i64, auto: bool) -> Self {
+        Training { zones, at: 0, streak: 0, goal: goal.max(1), laps: 0, auto, since: None, tries: vec![], last: None, last_press: -1000 }
+    }
+    fn zone(&self) -> &Zone { &self.zones[self.at] }
+    fn next(&mut self) {
+        self.streak = 0;
+        self.at = (self.at + 1) % self.zones.len();
+        if self.at == 0 { self.laps += 1; }
+    }
+    /// (réussites, essais) de la session sur une zone.
+    fn score(&self, i: usize) -> (usize, usize) {
+        let z = self.tries.iter().filter(|x| x.at == i);
+        (z.clone().filter(|x| x.success).count(), z.count())
+    }
+}
+
+enum Mode { Run { category: i64, run_id: Option<i64>, run: Run }, Training(Training), Discovery(Journey) }
 
 struct Session { game_id: i64, game: String, title: String, note: String, mode: Mode }
 
@@ -84,17 +114,37 @@ fn snapshot(app: &App) -> Value {
         }
         Mode::Training(tr) => {
             let all = db::rows(&c, "SELECT COUNT(*) tries, COALESCE(SUM(success),0) wins,
-                MIN(CASE WHEN success THEN duration_ms END) best FROM attempts WHERE target_id=?1", [tr.target])
+                MIN(CASE WHEN success THEN duration_ms END) best FROM attempts WHERE target_id=?1", [tr.zone().target])
                 .ok().and_then(|mut r| r.pop()).unwrap_or(Value::Null);
             v["kind"] = "training".into();
+            v["title"] = tr.zone().name.clone().into();
+            v["note"] = tr.zone().note.clone().into();
+            v["zones"] = tr.zones.iter().enumerate().map(|(i, z)| { let (wins, tries) = tr.score(i); json!({ "name": z.name, "wins": wins, "tries": tries, "now": i == tr.at }) }).collect::<Vec<_>>().into();
+            v["streak"] = tr.streak.into();
+            v["goal"] = tr.goal.into();
+            v["laps"] = tr.laps.into();
             v["saves"] = c.query_row("SELECT save_dir IS NOT NULL FROM games WHERE id=?1", [s.game_id], |r| r.get::<_, bool>(0)).unwrap_or(false).into();
             v["status"] = if tr.since.is_some() { "running" } else { "ready" }.into();
             v["ticking"] = tr.since.is_some().into();
             v["elapsed"] = tr.since.map_or(tr.last.and_then(|l| l.1).unwrap_or(0), |s| t - s).into();
             v["all"] = all;
             v["tries"] = tr.tries.len().into();
-            v["wins"] = tr.tries.iter().filter(|x| x.1).count().into();
+            v["wins"] = tr.tries.iter().filter(|x| x.success).count().into();
             v["last"] = tr.last.map(|l| l.0).into();
+        }
+        Mode::Discovery(j) => {
+            let (days, today): (i64, i64) = c.query_row("SELECT COUNT(*), COALESCE(SUM(CASE WHEN day=date('now','localtime') THEN ms END),0)
+                FROM journey_days WHERE journey_id=?1", [j.id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or_default();
+            v["kind"] = "discovery".into();
+            v["journey"] = j.id.into();
+            v["linked"] = j.linked.into();
+            v["byHand"] = j.by_hand.into();
+            v["status"] = json!(j.status());
+            v["ticking"] = (j.status() == Status::Running).into();
+            v["elapsed"] = j.elapsed(t).into();
+            v["deaths"] = j.deaths.into();
+            v["days"] = days.max(1).into();
+            v["today"] = (today + j.elapsed(t) - j.saved).into();
         }
     }
     v
@@ -113,6 +163,9 @@ fn emit(h: &AppHandle) { let _ = h.emit("session", snapshot(&h.state::<App>()));
 
 fn begin(h: &AppHandle, session: Session) -> Res<()> {
     let app = h.state::<App>();
+    // La découverte s'ouvre toute seule : elle laisse la place à une run ou une practice.
+    let yields = matches!(app.session.lock().unwrap().as_ref(), Some(Session { mode: Mode::Discovery(_), .. }));
+    if yields { finish(h)?; }
     {
         let mut g = app.session.lock().unwrap();
         if g.is_some() { return Err("Une session est déjà ouverte : ferme-la d'abord.".into()); }
@@ -173,10 +226,23 @@ fn act(h: &AppHandle, action: &str) -> Res<()> {
                     }
                 }
                 Mode::Training(tr) => training(tr, action, t, &c).map_err(e)?,
+                Mode::Discovery(j) => discovery(j, action, t, &c).map_err(e)?,
             }
         }
     }
     emit(h);
+    Ok(())
+}
+
+/// split ou pause = départ, pause, reprise. reset = pause : rien ne remet une partie à zéro.
+fn discovery(j: &mut Journey, action: &str, t: i64, c: &Connection) -> rusqlite::Result<()> {
+    match action {
+        "split" | "pause" => { let ms = j.toggle(t); db::add_journey(c, j.id, ms, 0)? }
+        "reset" => { let ms = j.pause(t); db::add_journey(c, j.id, ms, 0)? }
+        "death" if j.by_hand && j.status() != Status::Ready => { db::add_journey(c, j.id, 0, 1)?; j.deaths += 1; j.mine += 1; }
+        "undo" if j.mine > 0 => { db::undo_journey_death(c, j.id)?; j.deaths -= 1; j.mine -= 1; }
+        _ => {}
+    }
     Ok(())
 }
 
@@ -188,19 +254,25 @@ fn training(tr: &mut Training, action: &str, t: i64, c: &Connection) -> rusqlite
         "split" => true,
         "death" => false,
         "undo" => {
-            if let Some((id, _)) = tr.tries.pop() { c.execute("DELETE FROM attempts WHERE id=?1", [id])?; }
+            if let Some(x) = tr.tries.pop() {
+                c.execute("DELETE FROM attempts WHERE id=?1", [x.id])?;
+                (tr.at, tr.streak, tr.laps) = (x.at, x.streak, x.laps);
+            }
             tr.last = None;
             return Ok(());
         }
+        "skip" if tr.zones.len() > 1 => { tr.next(); tr.last = None; tr.since = None; return Ok(()) }
         "reset" | "pause" => { tr.since = None; tr.last = None; return Ok(()) }
         _ => return Ok(()),
     };
     let ms = tr.since.map(|s| t - s);
     c.execute("INSERT INTO attempts(target_id, at, success, duration_ms) VALUES(?1, unixepoch(), ?2, ?3)",
-        params![tr.target, result, ms])?;
-    tr.tries.push((c.last_insert_rowid(), result));
+        params![tr.zone().target, result, ms])?;
+    tr.tries.push(Try { id: c.last_insert_rowid(), success: result, at: tr.at, streak: tr.streak, laps: tr.laps });
     tr.last = Some((result, ms));
-    tr.since = None;
+    tr.streak = if result { tr.streak + 1 } else { 0 };
+    if tr.zones.len() > 1 && tr.streak >= tr.goal { tr.next(); }
+    tr.since = tr.auto.then_some(t);
     tr.last_press = t;
     Ok(())
 }
@@ -221,17 +293,193 @@ async fn start_run(h: AppHandle, category: i64) -> Res<()> {
 }
 
 #[tauri::command]
-async fn start_training(h: AppHandle, target: i64) -> Res<()> {
+async fn start_training(h: AppHandle, target: i64) -> Res<()> { practice(&h, &[target], 1, false) }
+
+#[tauri::command]
+async fn start_practice(h: AppHandle, targets: Vec<i64>, goal: i64, auto: bool) -> Res<()> { practice(&h, &targets, goal, auto) }
+
+fn practice(h: &AppHandle, targets: &[i64], goal: i64, auto: bool) -> Res<()> {
     let s = {
         let app = h.state::<App>();
         let c = app.db.lock().unwrap();
-        let (title, note, game, game_id) = c.query_row(
-            "SELECT t.name, t.note, g.name, g.id FROM targets t JOIN games g ON g.id=t.game_id WHERE t.id=?1",
-            [target], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(e)?;
-        Session { game_id, game, title, note, mode: Mode::Training(Training {
-            target, since: None, tries: vec![], last: None, last_press: -1000 }) }
+        let mut zones = vec![];
+        let mut place = None;
+        for id in targets {
+            let (z, game, game_id) = c.query_row(
+                "SELECT t.name, t.note, g.name, g.id FROM targets t JOIN games g ON g.id=t.game_id WHERE t.id=?1",
+                [id], |r| Ok((Zone { target: *id, name: r.get(0)?, note: r.get(1)? }, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))).map_err(e)?;
+            zones.push(z);
+            place = Some((game, game_id));
+        }
+        let (game, game_id) = place.ok_or("Choisis au moins un boss ou une zone.")?;
+        Session { game_id, game, title: String::new(), note: String::new(), mode: Mode::Training(Training::new(zones, goal, auto)) }
     };
-    begin(&h, s)
+    begin(h, s)
+}
+
+fn new_journey(c: &Connection, game: i64) -> Res<i64> {
+    c.execute("INSERT INTO journeys(game_id,name,started_at,updated_at)
+        SELECT ?1, 'Partie ' || (COUNT(*)+1), unixepoch(), unixepoch() FROM journeys WHERE game_id=?1", [game]).map_err(e)?;
+    Ok(c.last_insert_rowid())
+}
+
+/// Sans id : nouvelle partie, au chrono. Avec : on reprend là où elle en était.
+#[tauri::command]
+async fn start_discovery(h: AppHandle, game: i64, id: Option<i64>) -> Res<()> {
+    let app = h.state::<App>();
+    if matches!(app.session.lock().unwrap().as_ref(), Some(s) if !matches!(s.mode, Mode::Discovery(_))) { return Err("Une session est déjà ouverte : ferme-la d'abord.".into()); }
+    let id = match id { Some(id) => id, None => new_journey(&app.db.lock().unwrap(), game)? };
+    open_journey(&h, id)
+}
+
+fn open_journey(h: &AppHandle, id: i64) -> Res<()> {
+    let s = {
+        let app = h.state::<App>();
+        let running = app.running.lock().unwrap().clone();
+        let c = app.db.lock().unwrap();
+        let (title, game, game_id, linked, by_hand) = c.query_row("SELECT j.name, g.name, g.id, j.save_file IS NOT NULL, j.save_deaths IS NULL FROM journeys j JOIN games g ON g.id=j.game_id WHERE j.id=?1",
+            [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(e)?;
+        let (ms, deaths) = db::journey_total(&c, id).map_err(e)?;
+        let mut j = Journey::new(id, ms, deaths, linked);
+        j.by_hand = by_hand;
+        if linked && running.contains(&game_id) { j.start(now()); }
+        Session { game_id, game, title, note: String::new(), mode: Mode::Discovery(j) }
+    };
+    begin(h, s)
+}
+
+/// Les parties qu'on sait lire dans les sauvegardes du jeu, la dernière jouée d'abord.
+fn sources(h: &AppHandle, game: i64) -> Res<Vec<saves::Party>> {
+    let app = h.state::<App>();
+    let dir = match save_place(&app, game) {
+        Ok((d, _)) => Some(d),
+        Err(_) => {
+            let (exe, name): (String, String) = app.db.lock().unwrap().query_row("SELECT exe, name FROM games WHERE id=?1", [game], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+            saves::suggest(&exe, &name, &roots(h)?).into_iter().next()
+        }
+    };
+    let used: Vec<String> = app.db.lock().unwrap().prepare("SELECT save_file FROM journeys WHERE game_id=?1 AND save_file IS NOT NULL")
+        .and_then(|mut s| s.query_map([game], |r| r.get(0))?.collect()).map_err(e)?;
+    let mut p = dir.map(|d| saves::parties(&d)).unwrap_or_default();
+    p.retain(|p| !saves::is_copy(&p.file) && p.ms > 0 && !used.contains(&p.key));
+    // Dans un même fichier, tous les personnages ont la même date : le plus joué d'abord.
+    p.sort_by_key(|p| (-p.at, -p.ms));
+    Ok(p)
+}
+
+#[tauri::command]
+async fn journey_sources(h: AppHandle, game: i64) -> Res<Value> {
+    let p = sources(&h, game)?;
+    Ok(p.iter().map(|p| json!({ "key": p.key, "who": p.name, "level": p.level, "name": p.file.file_name().unwrap_or_default().to_string_lossy(), "at": p.at, "ms": p.ms, "deaths": p.deaths })).collect::<Vec<_>>().into())
+}
+
+/// Branche une partie sur sa sauvegarde. Le fichier est seulement lu.
+#[tauri::command]
+async fn follow_save(h: AppHandle, game: i64, key: String) -> Res<()> {
+    let app = h.state::<App>();
+    let id = link(&app, game, &key)?;
+    let ready = app.running.lock().unwrap().contains(&game) && app.session.lock().unwrap().is_none();
+    if ready { open_journey(&h, id)?; }
+    Ok(())
+}
+
+fn link(app: &App, game: i64, key: &str) -> Res<i64> {
+    let file = saves::key_file(key);
+    let mut all = saves::parties(file.parent().ok_or("Fichier introuvable.")?);
+    let at = all.iter().position(|p| p.key == key).ok_or("Impossible de lire le temps de jeu dans cette sauvegarde.")?;
+    let last = all.swap_remove(at);
+    let read = |p: &saves::Party| db::Counters { at: p.at, ms: p.ms, deaths: p.deaths };
+    // Elden Ring a une sauvegarde par mod (.sl2, .co2) : seules les copies du même fichier racontent la même partie.
+    let same = |p: &saves::Party| p.slot == last.slot && (p.name.is_none() || p.file.to_string_lossy().starts_with(&*last.file.to_string_lossy()));
+    let history: Vec<_> = all.iter().filter(|p| same(p)).map(read).collect();
+    let id = {
+        let mut c = app.db.lock().unwrap();
+        let tx = c.transaction().map_err(e)?;
+        let id = new_journey(&tx, game)?;
+        if let Some(n) = last.name.as_ref().filter(|n| !n.trim().is_empty()) { tx.execute("UPDATE journeys SET name=?2 WHERE id=?1", params![id, n]).map_err(e)?; }
+        db::link_journey(&tx, id, key, &history, read(&last)).map_err(e)?;
+        tx.execute("UPDATE journeys SET started_at=COALESCE((SELECT unixepoch(MIN(day)||' 12:00','utc') FROM journey_days WHERE journey_id=?1), started_at) WHERE id=?1", [id]).map_err(e)?;
+        tx.commit().map_err(e)?;
+        id
+    };
+    Ok(id)
+}
+
+#[tauri::command]
+fn set_follow(app: State<App>, id: i64, on: bool) -> Res<()> {
+    app.db.lock().unwrap().execute("UPDATE journeys SET follow=?2 WHERE id=?1", params![id, on]).map_err(e)?;
+    Ok(())
+}
+
+/// Relit les sauvegardes suivies qui ont changé. Vrai si l'affichage doit suivre.
+fn sync_saves(app: &App) -> bool {
+    let list: Vec<(i64, i64, String, i64, i64)> = app.db.lock().unwrap()
+        .prepare("SELECT id, game_id, save_file, save_at, save_ms FROM journeys WHERE save_file IS NOT NULL AND ended=0")
+        .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect()).unwrap_or_default();
+    let mut changed = false;
+    for (id, game, file, at, ms) in list {
+        let Some(m) = saves::modified(saves::key_file(&file)) else { continue };
+        if m == at { continue; }
+        // Illisible = le jeu est en train d'écrire : on repassera dans 5 s.
+        let Some(p) = saves::read(saves::key_file(&file)).into_iter().find(|p| p.key == file) else { continue };
+        let (new_ms, deaths) = (p.ms, p.deaths);
+        if m < at && new_ms == ms { continue; }
+        let mut s = app.session.lock().unwrap();
+        let c = app.db.lock().unwrap();
+        let other = matches!(s.as_ref(), Some(x) if x.game_id == game && !matches!(x.mode, Mode::Discovery(_)));
+        if db::follow_journey(&c, id, db::Counters { at: m, ms: new_ms, deaths }, !other).is_err() { continue; }
+        changed = true;
+        if let Some(Session { mode: Mode::Discovery(j), .. }) = s.as_mut() {
+            if j.id == id {
+                let Ok((total, deaths)) = db::journey_total(&c, id) else { continue };
+                let age = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64 - m);
+                j.sync(total, deaths, now(), age.clamp(0, 15_000));
+            }
+        }
+    }
+    changed
+}
+
+/// Premier lancement d'un jeu sans run ni partie : on ouvre sa découverte. Une seule fois : si on la supprime, elle ne revient pas.
+fn first_journey(h: &AppHandle, game: i64) -> Option<i64> {
+    let app = h.state::<App>();
+    let flag = format!("first.{game}");
+    {
+        let c = app.db.lock().unwrap();
+        let used: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM journeys WHERE game_id=?1) OR EXISTS(SELECT 1 FROM categories WHERE game_id=?1 AND archived=0)", [game], |r| r.get(0)).ok()?;
+        if used || db::setting(&c, &flag, "") == "1" { return None; }
+        db::set_setting(&c, &flag, "1").ok()?;
+    }
+    let last = sources(h, game).ok().and_then(|p| p.into_iter().next());
+    match last { Some(p) => link(&app, game, &p.key), None => new_journey(&app.db.lock().unwrap(), game) }.ok()
+}
+
+fn journey_open(app: &App, id: i64) -> Res<()> {
+    match app.session.lock().unwrap().as_ref() {
+        Some(Session { mode: Mode::Discovery(j), .. }) if j.id == id => Err("Cette partie est ouverte : termine la session d'abord.".into()),
+        _ => Ok(()),
+    }
+}
+
+#[tauri::command]
+fn save_journey(app: State<App>, id: i64, name: String, ended: bool) -> Res<()> {
+    if name.trim().is_empty() { return Err("Il faut un nom.".into()); }
+    journey_open(&app, id)?;
+    app.db.lock().unwrap().execute("UPDATE journeys SET name=?2, ended=?3 WHERE id=?1", params![id, name.trim(), ended]).map_err(e)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_journey(app: State<App>, id: i64) -> Res<()> {
+    journey_open(&app, id)?;
+    app.db.lock().unwrap().execute("DELETE FROM journeys WHERE id=?1", [id]).map_err(e)?;
+    Ok(())
+}
+
+/// La boucle choisie pour un jeu, retrouvée la fois d'après.
+#[tauri::command]
+fn save_practice(app: State<App>, game: i64, value: Value) -> Res<()> {
+    db::set_setting(&app.db.lock().unwrap(), &format!("practice.{game}"), &value.to_string()).map_err(e)
 }
 
 #[tauri::command]
@@ -360,6 +608,9 @@ fn game(app: State<App>, id: i64) -> Res<Value> {
         FROM targets t LEFT JOIN attempts a ON a.target_id=t.id WHERE t.game_id=?1 AND t.archived=0 GROUP BY t.id ORDER BY t.id")?.into();
     g["saves"] = q("SELECT s.id, s.name, s.target_id, t.name target, datetime(s.at,'unixepoch','localtime') at, s.files, s.size, s.auto
         FROM saves s LEFT JOIN targets t ON t.id=s.target_id WHERE s.game_id=?1 ORDER BY s.id DESC")?.into();
+    g["journeys"] = q(db::JOURNEYS)?.into();
+    g["journey_days"] = q("SELECT d.* FROM journey_days d JOIN journeys j ON j.id=d.journey_id WHERE j.game_id=?1 ORDER BY d.day DESC")?.into();
+    g["practice"] = serde_json::from_str(&db::setting(&c, &format!("practice.{id}"), "null")).unwrap_or(Value::Null);
     g["weak"] = q(db::WEAK)?.into();
     g["days"] = q(db::DAYS)?.into();
     Ok(g)
@@ -508,8 +759,8 @@ fn notice(h: &AppHandle, text: String) { let _ = h.emit("notice", text); }
 fn quick_save(h: &AppHandle, load: bool) -> Res<()> {
     let app = h.state::<App>();
     let (game, target, title) = match app.session.lock().unwrap().as_ref() {
-        Some(Session { game_id, title, mode: Mode::Training(t), .. }) => (*game_id, t.target, title.clone()),
-        Some(_) => { notice(h, "Les points de sauvegarde servent en entraînement, pas en run.".into()); return Ok(()) }
+        Some(Session { game_id, mode: Mode::Training(t), .. }) => (*game_id, t.zone().target, t.zone().name.clone()),
+        Some(_) => { notice(h, "Les points de sauvegarde servent en practice.".into()); return Ok(()) }
         None => return Ok(()),
     };
     let _one = app.saving.lock().unwrap();
@@ -637,12 +888,36 @@ fn watch(h: AppHandle) {
             let c = app.db.lock().unwrap();
             for id in &ids { let _ = db::add_playtime(&c, *id, secs); }
         }
+        let before = app.running.lock().unwrap().clone();
+        let mut changed = sync_saves(&app);
+        let mut leave = false;
+        if let Some(Session { game_id, mode: Mode::Discovery(j), .. }) = app.session.lock().unwrap().as_mut() {
+            let (ms, slept) = j.take(now());
+            let _ = db::add_journey(&app.db.lock().unwrap(), j.id, ms, 0);
+            // Jeu fermé : le chrono s'arrête avec lui.
+            let closed = before.contains(game_id) && !ids.contains(game_id) && j.status() == Status::Running;
+            if closed { let ms = j.pause(now()); let _ = db::add_journey(&app.db.lock().unwrap(), j.id, ms, 0); }
+            if j.linked && ids.contains(game_id) && j.status() != Status::Running { j.start(now()); changed = true; }
+            changed |= slept || closed;
+            leave = closed;
+        }
+        if leave { let _ = finish(&h); } else if changed { emit(&h); }
         let mut cur = app.running.lock().unwrap();
         if *cur != ids {
             let started: Vec<i64> = ids.difference(&cur).copied().collect();
             *cur = ids.clone();
             drop(cur);
             let _ = h.emit("running", json!({ "running": ids, "started": started }));
+            // Le jeu vient de s'ouvrir : sa partie en cours reprend toute seule.
+            if app.session.lock().unwrap().is_none() {
+                let next = started.iter().find_map(|g| app.db.lock().unwrap().query_row(
+                    "SELECT id FROM journeys WHERE game_id=?1 AND ended=0 AND follow=1 ORDER BY updated_at DESC, id DESC LIMIT 1", [g], |r| r.get::<_, i64>(0)).ok());
+                let next = next.or_else(|| started.iter().find_map(|g| first_journey(&h, *g)));
+                if let Some(id) = next {
+                    if let Err(x) = open_journey(&h, id) { let _ = h.emit("problem", x); }
+                    let _ = act(&h, "split"); // sans sauvegarde suivie, c'est le chrono qu'on lance
+                }
+            }
         }
     }
 }
@@ -694,7 +969,7 @@ fn main() {
                 w.app_handle().exit(0);
             }
         })
-        .invoke_handler(tauri::generate_handler![start_run, start_training, action, end_session, session, hot_overlay, place_overlay, drag_overlay,
+        .invoke_handler(tauri::generate_handler![start_run, start_training, start_practice, start_discovery, journey_sources, follow_save, set_follow, save_journey, delete_journey, save_practice, action, end_session, session, hot_overlay, place_overlay, drag_overlay,
             pick_exe, pick_folder, add_game, update_game, archive, launch_game, library, game, overview,
             save_config, set_save_dir, set_save_skip, create_point, load_point, rename_point, delete_point, save_category, save_target, delete_run, set_key, set_corner])
         .run(tauri::generate_context!())
@@ -704,6 +979,32 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn practice_loops_and_undoes() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(db::SCHEMA).unwrap();
+        c.execute_batch("INSERT INTO games(id,name,exe) VALUES(1,'G','g'); INSERT INTO targets(id,game_id,name) VALUES(1,1,'A'),(2,1,'B');").unwrap();
+        let zone = |target, name: &str| Zone { target, name: name.into(), note: String::new() };
+        let mut tr = Training::new(vec![zone(1, "A"), zone(2, "B")], 2, true);
+        let mut t = 0;
+        let mut press = |tr: &mut Training, a: &str| { t += 1000; training(tr, a, t, &c).unwrap(); (tr.at, tr.streak, tr.laps) };
+        press(&mut tr, "split");
+        assert_eq!(press(&mut tr, "split"), (0, 1, 0));
+        assert_eq!(press(&mut tr, "death"), (0, 0, 0)); // la série repart de zéro
+        press(&mut tr, "split");
+        assert_eq!(press(&mut tr, "split"), (1, 0, 0));
+        assert!(tr.since.is_some());
+        assert_eq!(press(&mut tr, "undo"), (0, 1, 0));
+        assert_eq!(press(&mut tr, "split"), (1, 0, 0));
+        assert_eq!(press(&mut tr, "skip"), (0, 0, 1));
+        assert_eq!((tr.score(0), tr.score(1)), ((3, 4), (0, 0)));
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM attempts WHERE target_id=1", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+        // Une seule zone : elle reste en place.
+        let mut one = Training::new(vec![zone(2, "B")], 1, false);
+        for _ in 0..4 { press(&mut one, "split"); }
+        assert_eq!((press(&mut one, "skip"), one.since), ((0, 2, 0), None));
+    }
 
     #[test]
     fn default_keys_are_valid_and_distinct() {

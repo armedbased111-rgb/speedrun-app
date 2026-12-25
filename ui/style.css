@@ -145,3 +145,12 @@ details { background: var(--card); border-radius: 22px; padding: 14px 22px; marg
 .two small { display: block; overflow: hidden; text-overflow: ellipsis; } .two.with { display: flex; gap: 10px; align-items: center; }
 .time-cell { font-size: 18px; letter-spacing: -.03em; } .pos { font-style: normal; font-weight: 600; color: var(--soft); text-align: center; } .line:first-child .pos { color: var(--blue); }
 .span { grid-column: 1 / -1; }
+
+/* Modes : run, découverte, practice */
+.modes button:disabled { cursor: default; } .modes button:disabled:not(.on) { opacity: .5; }
+.hero .big.words { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; padding-bottom: .1em; }
+.giant .words { display: block; font-size: clamp(40px, 7vw, 96px); letter-spacing: -.045em; }
+.choice { justify-content: flex-start; flex-wrap: wrap; margin-top: 10px; } .choice > span { width: 210px; color: var(--soft); }
+.loop .pills .on { background: var(--royal); color: #fff; }
+.time .pill:not(.deaths) { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.picked { background: var(--tint); color: var(--blue); } .sources { margin-bottom: 18px; }
