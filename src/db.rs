@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS attempts(
 CREATE TABLE IF NOT EXISTS playtime(
   game_id INTEGER NOT NULL REFERENCES games(id), day TEXT NOT NULL, seconds INTEGER NOT NULL,
   PRIMARY KEY(game_id, day));
+CREATE TABLE IF NOT EXISTS saves(
+  id INTEGER PRIMARY KEY, game_id INTEGER NOT NULL REFERENCES games(id), target_id INTEGER, name TEXT NOT NULL,
+  at INTEGER NOT NULL, used_at INTEGER NOT NULL, files INTEGER NOT NULL, size INTEGER NOT NULL, auto INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
@@ -46,8 +49,10 @@ pub fn open(dir: &Path) -> Result<Connection> {
 
 /// Ajoute aux bases existantes les colonnes venues après la v0.2.
 fn migrate(c: &Connection) -> Result<()> {
-    let has: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('run_splits') WHERE name='deaths')", [], |r| r.get(0))?;
-    if !has { c.execute_batch("ALTER TABLE run_splits ADD COLUMN deaths INTEGER NOT NULL DEFAULT 0")?; }
+    for (table, col, def) in [("run_splits", "deaths", "INTEGER NOT NULL DEFAULT 0"), ("games", "save_dir", "TEXT"), ("games", "save_skip", "TEXT NOT NULL DEFAULT '[]'")] {
+        let has: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)", [table, col], |r| r.get(0))?;
+        if !has { c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"))?; }
+    }
     Ok(())
 }
 

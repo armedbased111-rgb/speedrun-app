@@ -83,5 +83,5 @@ const keyName = k => k.split('+').map(p => {
 function commands(s) {
   const run = s.kind === 'run';
   return [['split', s.status === 'ready' ? 'Départ' : s.status === 'paused' ? 'Reprendre' : run ? 'Split' : 'Réussi'], ['death', 'Mort'], ['undo', 'Annuler'],
-    run && ['skip', 'Sauter le split'], run && ['pause', 'Pause'], ['reset', 'Remettre à zéro'], ['end', 'Terminer']].filter(Boolean);
+    run && ['skip', 'Sauter le split'], run && ['pause', 'Pause'], s.saves && ['save', 'Enregistrer un point'], s.saves && ['load', 'Recharger le point'], ['reset', 'Remettre à zéro'], ['end', 'Terminer']].filter(Boolean);
 }

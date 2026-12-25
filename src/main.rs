@@ -3,12 +3,13 @@ mod db;
 mod engine;
 mod games;
 mod overlay;
+mod saves;
 
 use engine::{Run, Status};
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, path::Path, sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex, OnceLock}, time::{Duration, Instant}};
+use std::{collections::BTreeSet, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex, OnceLock}, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -29,6 +30,9 @@ struct Session { game_id: i64, game: String, title: String, note: String, mode: 
 
 /// Ordre des verrous : toujours `session` avant `db`.
 struct App {
+    dir: PathBuf,
+    /// Une seule opération sur les sauvegardes à la fois.
+    saving: Mutex<()>,
     db: Mutex<Connection>,
     session: Mutex<Option<Session>>,
     running: Mutex<BTreeSet<i64>>,
@@ -42,10 +46,10 @@ struct App {
 }
 
 /// (action, touche par défaut)
-const KEYS: [(&str, &str); 9] = [
+const KEYS: [(&str, &str); 11] = [
     ("split", "Numpad1"), ("death", "Numpad2"), ("undo", "Numpad3"), ("skip", "Numpad4"),
     ("pause", "Numpad5"), ("reset", "Numpad9"), ("overlay", "Numpad0"),
-    ("help", "Numpad7"), ("end", "Control+Numpad9"),
+    ("help", "Numpad7"), ("end", "Control+Numpad9"), ("save", "NumpadAdd"), ("load", "NumpadSubtract"),
 ];
 
 fn key_of(c: &Connection, action: &str, default: &str) -> String { db::setting(c, &format!("key.{action}"), default) }
@@ -83,6 +87,7 @@ fn snapshot(app: &App) -> Value {
                 MIN(CASE WHEN success THEN duration_ms END) best FROM attempts WHERE target_id=?1", [tr.target])
                 .ok().and_then(|mut r| r.pop()).unwrap_or(Value::Null);
             v["kind"] = "training".into();
+            v["saves"] = c.query_row("SELECT save_dir IS NOT NULL FROM games WHERE id=?1", [s.game_id], |r| r.get::<_, bool>(0)).unwrap_or(false).into();
             v["status"] = if tr.since.is_some() { "running" } else { "ready" }.into();
             v["ticking"] = tr.since.is_some().into();
             v["elapsed"] = tr.since.map_or(tr.last.and_then(|l| l.1).unwrap_or(0), |s| t - s).into();
@@ -136,6 +141,7 @@ fn act(h: &AppHandle, action: &str) -> Res<()> {
     match action {
         "help" => { app.pinned.fetch_xor(true, Relaxed); show_commands(h); return Ok(()) }
         "end" => return finish(h),
+        "save" | "load" => return quick_save(h, action == "load"),
         _ => {}
     }
     {
@@ -329,7 +335,7 @@ fn library(app: State<App>) -> Res<Value> {
 fn game(app: State<App>, id: i64) -> Res<Value> {
     let c = app.db.lock().unwrap();
     let q = |sql: &str| db::rows(&c, sql, [id]).map_err(e);
-    let mut g = q("SELECT id, name, exe, args, icon, notes,
+    let mut g = q("SELECT id, name, exe, args, icon, notes, save_dir,
         (SELECT COALESCE(SUM(seconds),0) FROM playtime WHERE game_id=games.id) seconds FROM games WHERE id=?1")?
         .pop().ok_or("jeu introuvable")?;
     let mut cats = q("SELECT c.id, c.name, (SELECT MIN(total_ms) FROM runs WHERE category_id=c.id) pb,
@@ -352,6 +358,8 @@ fn game(app: State<App>, id: i64) -> Res<Value> {
         (SELECT COUNT(*) FROM (SELECT success FROM attempts WHERE target_id=t.id ORDER BY id DESC LIMIT 20) WHERE success) recent_wins,
         MIN(COUNT(a.id), 20) recent
         FROM targets t LEFT JOIN attempts a ON a.target_id=t.id WHERE t.game_id=?1 AND t.archived=0 GROUP BY t.id ORDER BY t.id")?.into();
+    g["saves"] = q("SELECT s.id, s.name, s.target_id, t.name target, datetime(s.at,'unixepoch','localtime') at, s.files, s.size, s.auto
+        FROM saves s LEFT JOIN targets t ON t.id=s.target_id WHERE s.game_id=?1 ORDER BY s.id DESC")?.into();
     g["weak"] = q(db::WEAK)?.into();
     g["days"] = q(db::DAYS)?.into();
     Ok(g)
@@ -439,6 +447,164 @@ fn set_corner(h: AppHandle, corner: String) -> Res<()> {
     Ok(())
 }
 
+// ---------- Sauvegardes ----------
+
+fn point_dir(app: &App, game: i64, id: i64) -> PathBuf { app.dir.join("saves").join(game.to_string()).join(id.to_string()) }
+
+fn save_place(app: &App, game: i64) -> Res<(PathBuf, BTreeSet<String>)> {
+    let (dir, skip): (Option<String>, String) = app.db.lock().unwrap()
+        .query_row("SELECT save_dir, save_skip FROM games WHERE id=?1", [game], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+    Ok((dir.ok_or("Choisis d'abord le dossier de sauvegardes du jeu.")?.into(), serde_json::from_str(&skip).unwrap_or_default()))
+}
+
+/// Combien de copies automatiques garder par jeu.
+const KEEP_AUTO: i64 = 10;
+
+fn capture_point(app: &App, game: i64, target: Option<i64>, name: &str, auto: bool) -> Res<i64> {
+    let (dir, skip) = save_place(app, game)?;
+    let now: i64 = app.db.lock().unwrap().query_row("SELECT unixepoch()", [], |r| r.get(0)).map_err(e)?;
+    // Copié à part puis renommé : un point inscrit en base est toujours complet.
+    let tmp = app.dir.join("saves").join(game.to_string()).join("en-cours");
+    let files = saves::capture(&dir, &skip, &tmp)?;
+    let c = app.db.lock().unwrap();
+    c.execute("INSERT INTO saves(game_id,target_id,name,at,used_at,files,size,auto) VALUES(?1,?2,?3,?4,?4,?5,?6,?7)",
+        params![game, target, name, now, files.len() as i64, files.iter().map(|f| f.size as i64).sum::<i64>(), auto]).map_err(e)?;
+    let id = c.last_insert_rowid();
+    if let Err(x) = std::fs::rename(&tmp, point_dir(app, game, id)) {
+        let _ = c.execute("DELETE FROM saves WHERE id=?1", [id]);
+        return Err(e(x));
+    }
+    if auto {
+        let old: Vec<i64> = c.prepare("SELECT id FROM saves WHERE game_id=?1 AND auto=1 ORDER BY id DESC LIMIT -1 OFFSET ?2")
+            .and_then(|mut s| s.query_map([game, KEEP_AUTO], |r| r.get(0))?.collect()).map_err(e)?;
+        for o in old { remove_point(app, &c, game, o)?; }
+    }
+    Ok(id)
+}
+
+fn remove_point(app: &App, c: &Connection, game: i64, id: i64) -> Res<()> {
+    let d = point_dir(app, game, id);
+    if d.exists() { std::fs::remove_dir_all(&d).map_err(e)?; }
+    c.execute("DELETE FROM saves WHERE id=?1", [id]).map_err(e)?;
+    Ok(())
+}
+
+fn load_save(app: &App, id: i64) -> Res<String> {
+    let (game, name, auto): (i64, String, bool) = app.db.lock().unwrap()
+        .query_row("SELECT game_id, name, auto FROM saves WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?;
+    let label = if auto { "Avant un retour en arrière".into() } else { format!("Avant de charger « {name} »") };
+    let (dir, _) = save_place(app, game)?;
+    // Mis de côté pendant la copie : le ménage des copies automatiques ne doit pas emporter le point demandé.
+    let point = point_dir(app, game, id);
+    let held = app.dir.join("saves").join(game.to_string()).join("a-charger");
+    let _ = std::fs::remove_dir_all(&held);
+    saves::capture(&point, &BTreeSet::new(), &held)?;
+    let safety = capture_point(app, game, None, &label, true)?;
+    let r = saves::restore(&held, &dir, &point_dir(app, game, safety));
+    let _ = std::fs::remove_dir_all(&held);
+    r?;
+    app.db.lock().unwrap().execute("UPDATE saves SET used_at=unixepoch() WHERE id=?1", [id]).map_err(e)?;
+    Ok(name)
+}
+
+fn notice(h: &AppHandle, text: String) { let _ = h.emit("notice", text); }
+
+/// Touches en entraînement : enregistrer un point pour ce boss, ou recharger le dernier utilisé pour lui.
+fn quick_save(h: &AppHandle, load: bool) -> Res<()> {
+    let app = h.state::<App>();
+    let (game, target, title) = match app.session.lock().unwrap().as_ref() {
+        Some(Session { game_id, title, mode: Mode::Training(t), .. }) => (*game_id, t.target, title.clone()),
+        Some(_) => { notice(h, "Les points de sauvegarde servent en entraînement, pas en run.".into()); return Ok(()) }
+        None => return Ok(()),
+    };
+    let _one = app.saving.lock().unwrap();
+    let r = if load {
+        let id = app.db.lock().unwrap().query_row("SELECT id FROM saves WHERE target_id=?1 AND auto=0 ORDER BY used_at DESC, id DESC LIMIT 1", [target], |r| r.get(0));
+        match id {
+            Ok(id) => load_save(&app, id).map(|n| format!("« {n} » en place. Si tu n'étais pas au menu principal, vas-y et recharge : sinon le jeu réécrit par-dessus.")),
+            Err(_) => Err("Aucun point pour ce boss. Enregistres-en un d'abord.".into()),
+        }
+    } else {
+        let n: i64 = app.db.lock().unwrap().query_row("SELECT COUNT(*)+1 FROM saves WHERE target_id=?1 AND auto=0", [target], |r| r.get(0)).map_err(e)?;
+        capture_point(&app, game, Some(target), &format!("{title} {n}"), false).map(|_| format!("Point « {title} {n} » enregistré."))
+    };
+    notice(h, r.unwrap_or_else(|x| x));
+    emit(h);
+    Ok(())
+}
+
+fn roots(h: &AppHandle) -> Res<saves::Roots> {
+    let p = h.path();
+    Ok(saves::Roots { roaming: p.data_dir().map_err(e)?, local: p.local_data_dir().map_err(e)?, documents: p.document_dir().map_err(e)? })
+}
+
+#[tauri::command]
+async fn save_config(h: AppHandle, game: i64) -> Res<Value> {
+    let app = h.state::<App>();
+    if let Ok((dir, skip)) = save_place(&app, game) {
+        return Ok(match saves::list(&dir) {
+            Ok(f) => json!({ "dir": dir, "files": f, "skip": skip }),
+            Err(x) => json!({ "dir": dir, "files": [], "skip": skip, "error": x }),
+        });
+    }
+    let (exe, name): (String, String) = app.db.lock().unwrap()
+        .query_row("SELECT exe, name FROM games WHERE id=?1", [game], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+    let s: Vec<Value> = saves::suggest(&exe, &name, &roots(&h)?).into_iter().filter_map(|d| {
+        let f = saves::list(&d).ok().filter(|f| !f.is_empty())?;
+        Some(json!({ "dir": d, "count": f.len(), "modified": f.iter().map(|x| x.modified).max() }))
+    }).collect();
+    Ok(json!({ "suggestions": s }))
+}
+
+/// Sans dossier : ouvre le sélecteur. Rend false si rien n'est choisi.
+#[tauri::command]
+async fn set_save_dir(h: AppHandle, game: i64, dir: Option<String>) -> Res<bool> {
+    let dir = match dir {
+        Some(d) => PathBuf::from(d),
+        None => match h.dialog().file().blocking_pick_folder() { Some(f) => f.into_path().map_err(e)?, None => return Ok(false) },
+    };
+    let files = saves::list(&dir)?;
+    if files.is_empty() { return Err("Ce dossier ne contient aucun fichier.".into()); }
+    let skip: Vec<&str> = files.iter().map(|f| f.rel.as_str()).filter(|r| saves::is_setting(r)).collect();
+    h.state::<App>().db.lock().unwrap().execute("UPDATE games SET save_dir=?2, save_skip=?3 WHERE id=?1",
+        params![game, dir.to_string_lossy(), json!(skip).to_string()]).map_err(e)?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn set_save_skip(app: State<App>, game: i64, skip: Vec<String>) -> Res<()> {
+    app.db.lock().unwrap().execute("UPDATE games SET save_skip=?2 WHERE id=?1", params![game, json!(skip).to_string()]).map_err(e)?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn create_point(app: State<'_, App>, game: i64, name: String, target: Option<i64>) -> Res<i64> {
+    if name.trim().is_empty() { return Err("Donne un nom à ce point.".into()); }
+    let _one = app.saving.lock().unwrap();
+    capture_point(&app, game, target, name.trim(), false)
+}
+
+#[tauri::command]
+async fn load_point(app: State<'_, App>, id: i64) -> Res<String> {
+    let _one = app.saving.lock().unwrap();
+    load_save(&app, id)
+}
+
+#[tauri::command]
+fn rename_point(app: State<App>, id: i64, name: String) -> Res<()> {
+    if name.trim().is_empty() { return Err("Il faut un nom.".into()); }
+    app.db.lock().unwrap().execute("UPDATE saves SET name=?2 WHERE id=?1", params![id, name.trim()]).map_err(e)?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_point(app: State<'_, App>, id: i64) -> Res<()> {
+    let _one = app.saving.lock().unwrap();
+    let c = app.db.lock().unwrap();
+    let game = c.query_row("SELECT game_id FROM saves WHERE id=?1", [id], |r| r.get(0)).map_err(e)?;
+    remove_point(&app, &c, game, id)
+}
+
 // ---------- Détection des jeux lancés ----------
 
 fn watch(h: AppHandle) {
@@ -505,8 +671,8 @@ fn main() {
                 KEYS.iter().find(|(a, d)| key_of(&c, a, d).parse::<Shortcut>().is_ok_and(|s| s == *sc)).map(|k| k.0)
             };
             match action {
-                // Finir libère les touches : pas depuis leur propre gestionnaire.
-                Some("end") => { let h = h.clone(); std::thread::spawn(move || if let Err(x) = act(&h, "end") { let _ = h.emit("problem", x); }); }
+                // Finir libère les touches, et copier prend du temps : pas depuis leur gestionnaire.
+                Some(a @ ("end" | "save" | "load")) => { let h = h.clone(); std::thread::spawn(move || if let Err(x) = act(&h, a) { let _ = h.emit("problem", x); }); }
                 Some(a) => if let Err(x) = act(h, a) { let _ = h.emit("problem", x); },
                 None => {}
             }
@@ -516,7 +682,7 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             let c = db::open(&dir)?;
             if let Err(x) = db::backup(&c, &dir) { eprintln!("sauvegarde impossible : {x}"); }
-            a.manage(App { db: Mutex::new(c), session: Mutex::new(None), running: Mutex::default(), key_errors: Mutex::default(),
+            a.manage(App { dir: dir.clone(), saving: Mutex::default(), db: Mutex::new(c), session: Mutex::new(None), running: Mutex::default(), key_errors: Mutex::default(),
                 hover: AtomicBool::new(false), pinned: AtomicBool::new(false), dragging: AtomicBool::new(false), hot: Mutex::default() });
             // Après `manage` seulement : les pages interrogent la base dès leur ouverture.
             for w in &a.config().app.windows { tauri::WebviewWindowBuilder::from_config(a.handle(), w)?.build()?; }
@@ -535,7 +701,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![start_run, start_training, action, end_session, session, hot_overlay, place_overlay, drag_overlay,
             pick_exe, pick_folder, add_game, update_game, archive, launch_game, library, game, overview,
-            save_category, save_target, delete_run, set_key, set_corner])
+            save_config, set_save_dir, set_save_skip, create_point, load_point, rename_point, delete_point, save_category, save_target, delete_run, set_key, set_corner])
         .run(tauri::generate_context!())
         .expect("démarrage impossible");
 }

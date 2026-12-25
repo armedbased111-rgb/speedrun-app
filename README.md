@@ -16,3 +16,9 @@ Données : `%APPDATA%\local.speedrun.app\speedrun.db`, une sauvegarde par jour d
 `SPEEDRUN_DATA=<dossier>` fait tourner l'app sur une autre base, pour tester sans toucher aux vraies runs.
 
 Le jeu doit être en fenêtré sans bordure pour voir l'overlay.
+
+## Sauvegardes
+
+`saves.rs`. Un point copie tous les fichiers suivis du jeu dans `%APPDATA%\local.speedrun.app\saves\<jeu>\<point>\`.
+Avant chaque chargement, l'état actuel est copié (10 gardés). Si un fichier est bloqué, tout revient à l'état d'avant.
+Idée reprise de SoulsSpeedruns Save Organizer (Kahmul) ; aucun code repris, son dépôt n'a pas de licence.

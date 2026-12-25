@@ -2,7 +2,8 @@ const $ = id => document.getElementById(id);
 /** detail : la tuile ouverte · cat : catégorie choisie · from : tuile d'où l'on revient (pour l'animation) */
 const st = { page: 'all', id: null, detail: null, cat: null, from: null, lib: null, game: null, editing: false, focus: false };
 const LABELS = { split: 'Départ / split / réussi', death: 'Mort', undo: 'Annuler le dernier', skip: 'Sauter le split',
-  pause: 'Pause', reset: 'Remettre à zéro', overlay: 'Overlay minimal / complet', help: 'Afficher les commandes en jeu', end: 'Terminer la session' };
+  pause: 'Pause', reset: 'Remettre à zéro', overlay: 'Overlay minimal / complet', help: 'Afficher les commandes en jeu', end: 'Terminer la session',
+  save: 'Enregistrer un point (entraînement)', load: 'Recharger le point (entraînement)' };
 
 const night = () => !!localStorage.night;
 const theme = () => setNight(night());
@@ -134,13 +135,14 @@ const catPills = g => g.categories.length > 1 && h('div.pills', {}, g.categories
 function tile(key, cls, title, big, sub, extra) {
   const t = h('div.tile' + cls, {}, h('div.row', {}, h('span', {}, title), extra), big != null && h('div.big', {}, big), sub && h('div.under', {}, sub));
   t.prepend(h('button.cover', { ariaLabel: `Ouvrir : ${title}`, onclick: () => open(key, t) }));
-  if (st.from === key) t.style.viewTransitionName = 'tile';
+  if (st.from === key && cls !== '.wide') t.style.viewTransitionName = 'tile';
   return t;
 }
 
 function mosaic(g) {
   const c = category(g), s = live.s?.gameId === g.id && live.s.kind === 'run' && live.s.category === c?.id ? live.s : null;
   const w = g.weak[0], tr = g.targets.reduce((a, t) => !a || t.tries > a.tries ? t : a, null), last = g.runs[s && s.status !== 'ready' ? 1 : 0], today = g.days[0];
+  const points = g.saves.filter(p => !p.auto);
   const cells = s ? s.splits : c?.splits ?? [], cur = s ? s.splits.findIndex(x => !x.done) : -1;
   return [h('header', {}, icon(g), h('h1', {}, g.name), h('div.actions', {}, viewToggle(), btn('Lancer le jeu', () => call('launch_game', { id: g.id })))),
     catPills(g),
@@ -150,14 +152,15 @@ function mosaic(g) {
         : h('div.tile.hero', {}, h('div.row', {}, h('span', {}, 'Première étape')), h('div.big.words', {}, 'Crée ta première catégorie'),
           h('div', {}, btn('Nouvelle catégorie', () => editCategory(g, null), '.white'))),
       tile('weak', '.ink', 'À bosser', w ? fmtDelta(w.loss) : '–', w ? w.name : 'Après deux runs, ton point faible apparaît ici'),
-      tile('train', '', tr ? `Réussite sur ${tr.name}` : 'Entraînement', tr ? pct(tr.wins, tr.tries) : '–', tr ? `${tr.wins} sur ${plural(tr.tries, 'essai')}` : 'Ajoute un boss ou un passage'),
+      tile('train', '', tr ? `Réussite sur ${tr.name}` : 'Entraînement', tr ? pct(tr.wins, tr.tries) : '–', tr ? tr.tries ? `${tr.wins} sur ${plural(tr.tries, 'essai')}` : 'Aucun essai' : 'Ajoute un boss ou un passage'),
       cells.length > 0 && tile('record', '.wide', s ? s.status === 'finished' ? 'Run terminée' : 'Run en cours' : 'Splits', null,
         h('div.cells', {}, cells.map((x, i) => h('div' + (i === cur ? '.now' : ''), {}, h('small', { title: x.name }, x.name),
           s && x.done ? h('b.' + (x.delta == null ? 'none' : x.delta <= 0 ? 'good' : 'bad'), {}, x.delta == null ? fmt(x.time, 0) : fmtDelta(x.delta)) : h('b', {}, fmt(x.pb, 0))))),
         s && h('b', { 'data-t': '' })),
-      tile('history', '', 'Dernière run', last ? last.total_ms != null ? fmt(last.total_ms, 0) : 'Abandon' : '–', last ? `${last.category}, ${plural(last.deaths, 'mort')}` : 'Aucune run pour le moment'),
-      tile('days', '', 'Temps de jeu', dur(g.seconds), today ? `Dernier jour : ${dur(today.seconds)}` : 'Compté dès que le jeu tourne'),
-      tile('notes', '', 'Notes', null, h('p', {}, g.notes || 'Routes, stratégies, builds, liens vidéo. Et les options du jeu.')))];
+      tile('history', '.small', 'Dernière run', last ? last.total_ms != null ? fmt(last.total_ms, 0) : 'Abandon' : '–', last ? `${last.category}, ${plural(last.deaths, 'mort')}` : 'Aucune run'),
+      tile('days', '.small', 'Temps de jeu', dur(g.seconds), today ? `Dernier jour : ${dur(today.seconds)}` : 'Se compte en jeu'),
+      tile('saves', '.small', 'Sauvegardes', String(points.length), points[0] ? `Dernier : ${points[0].name}` : g.save_dir ? 'Aucun point' : 'À configurer'),
+      tile('notes', '.small', 'Notes', null, h('p', {}, g.notes || 'Routes, stratégies, builds, liens vidéo. Et les options du jeu.')))];
 }
 
 // ---------- Vues détaillées ----------
@@ -183,11 +186,49 @@ const DETAILS = {
     r.at.slice(0, 16), r.category, r.total_ms != null ? h('b' + (r.pb ? '.gold' : ''), {}, fmt(r.total_ms) + (r.pb ? ' record' : '')) : `abandon à ${fmt(r.elapsed_ms, 0)}`,
     r.deaths, r.last, sure('Supprimer', async () => { await call('delete_run', { id: r.id }); refresh(); })]), 'Aucune run pour le moment.')],
   days: ['Progression', g => dayTable(g.days, false)],
+  saves: ['Sauvegardes', savesView],
   notes: ['Notes et options', notesView],
 };
 function detailView(g) {
   const [title, body] = DETAILS[st.detail];
   return h('div.detail', {}, h('div.cardhead', {}, h('h1', {}, title), btn('← ' + g.name, back)), body(g));
+}
+const megas = b => b < 1e6 ? Math.max(1, Math.round(b / 1e3)) + ' Ko' : (b / 1e6).toFixed(1).replace('.', ',') + ' Mo';
+/** Rend tout de suite, puis se remplit : la liste des fichiers se lit sur le disque. */
+function savesView(g) {
+  const root = h('div');
+  fillSaves(g, root);
+  return root;
+}
+async function fillSaves(g, root) {
+  const conf = await call('save_config', { game: g.id });
+  if (!conf) return;
+  const choose = async dir => { if (await call('set_save_dir', { game: g.id, dir }) === true) refresh(); };
+  if (!conf.dir) return root.replaceChildren(
+    h('p.hint', {}, "Un point de sauvegarde garde tous les fichiers de ta partie. Tu reviens devant un boss autant de fois que tu veux, et rien n'est écrasé sans copie."),
+    ...conf.suggestions.map(s => h('div.cand', {}, h('div', {}, h('b', {}, 'Dossier trouvé'), h('small', {}, `${s.dir} · ${plural(s.count, 'fichier')}, modifié le ${new Date(s.modified).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}`)), btn('Utiliser ce dossier', () => choose(s.dir), '.main'))),
+    btn('Choisir un autre dossier', () => choose(null)));
+  const load = p => btn('Charger', async () => { const n = await call('load_point', { id: p.id }); if (n) { toast(`« ${n} » en place. Si tu n'étais pas au menu principal du jeu, vas-y et recharge.`); refresh(); } });
+  const del = p => sure('Supprimer', async () => { await call('delete_point', { id: p.id }); refresh(); });
+  const name = h('input', { placeholder: 'Avant tel boss…', ariaLabel: 'Nom du point' });
+  const boss = h('select', { ariaLabel: 'Boss lié' }, h('option', { value: '' }, 'Sans boss'), g.targets.map(t => h('option', { value: t.id }, t.name)));
+  for (const el of [name]) { el.onfocus = () => st.editing = true; el.onblur = () => st.editing = false; }
+  const save = async () => { if (await call('create_point', { game: g.id, name: name.value, target: boss.value ? +boss.value : null })) { st.editing = false; toast('Point enregistré.'); refresh(); } };
+  name.onkeydown = ev => { if (ev.key === 'Enter') save(); };
+  const label = p => { const i = h('input.bare', { value: p.name, ariaLabel: 'Renommer' }); i.onfocus = () => st.editing = true; i.onblur = () => st.editing = false; i.onchange = () => call('rename_point', { id: p.id, name: i.value }); return i; };
+  const mine = g.saves.filter(p => !p.auto), auto = g.saves.filter(p => p.auto), when = p => p.at.slice(0, 16);
+  const skip = new Set(conf.skip);
+  root.replaceChildren(
+    ...(conf.error ? [h('p.bad', {}, conf.error)] : []),
+    h('div.newpoint', {}, name, boss, btn('Enregistrer un point', save, '.main')),
+    h('p.hint', {}, "Pour charger : va d'abord au menu principal du jeu, charge ici, puis continue ta partie. En pleine partie, le jeu réécrirait par-dessus. Pour enregistrer, le menu est aussi le plus sûr."),
+    table(['Nom', 'Boss', 'Date', 'Taille', '', ''], mine.map(p => [label(p), p.target, when(p), megas(p.size), load(p), del(p)]), 'Aucun point pour le moment.'),
+    ...(auto.length ? [h('h2', {}, 'Copies automatiques'), h('p.hint', {}, 'Ta partie telle qu’elle était juste avant chaque chargement. Les 10 dernières sont gardées.'),
+      table(['Copie', 'Date', 'Taille', ''], auto.map(p => [p.name, when(p), megas(p.size), load(p)]))] : []),
+    h('details', {}, h('summary', {}, `Dossier et fichiers suivis (${conf.files.length - conf.files.filter(f => skip.has(f.rel)).length} sur ${conf.files.length})`),
+      h('p.hint', {}, conf.dir), h('div', {}, conf.files.map(f => h('label.check', {}, h('input', { type: 'checkbox', checked: !skip.has(f.rel), onchange: ev => {
+        ev.target.checked ? skip.delete(f.rel) : skip.add(f.rel); call('set_save_skip', { game: g.id, skip: [...skip] }); } }), h('span', {}, f.rel), h('small', {}, megas(f.size))))),
+      btn('Changer de dossier', () => choose(null))));
 }
 const endEdit = () => { st.editing = false; refresh(); };
 
@@ -316,6 +357,7 @@ listen('session', ev => {
   if (st.focus) focusView();
   if (!st.editing && st.page !== 'settings' && st.page !== 'add') refresh();
 });
+listen('notice', ev => toast(ev.payload));
 listen('problem', ev => toast(ev.payload));
 listen('running', ev => {
   if (!st.lib) return;

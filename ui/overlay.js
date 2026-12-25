@@ -1,5 +1,5 @@
 const box = document.getElementById('box');
-let pill, sig = null, open = false, dragging = false;
+let pill, sig = null, open = false, dragging = false, note = '', noteTimer;
 
 /** 5 splits au plus : deux faits, celui en cours, le suivant, et toujours le dernier (le temps à battre). */
 function rows(splits) {
@@ -27,7 +27,7 @@ function panel(s) {
     h('small', {}, `Depuis le début : ${s.all.wins}/${s.all.tries} (${pct(s.all.wins, s.all.tries)}) · Meilleur ${fmt(s.all.best)}`), s.note && h('p', {}, s.note));
 }
 
-const SHORT = { skip: 'Sauter', reset: 'Zéro', overlay: 'Détails', help: 'Épingler' };
+const SHORT = { save: 'Sauver', load: 'Recharger', skip: 'Sauter', reset: 'Zéro', overlay: 'Détails', help: 'Épingler' };
 /** Les commandes vivent dans la pastille du chrono : elle s'étire pour les montrer. La principale touche le temps. */
 const cmds = s => h('div.cmds', { inert: !open }, h('div', {}, [...commands(s), ['overlay'], ['help']].map(([a, label], i) =>
   h('button' + (a === 'split' ? '.main' : ''), { style: `--i:${i}`, onclick: () => invoke('action', { name: a }) }, SHORT[a] ?? label, h('kbd', {}, keyName(s.keys[a]))))));
@@ -67,7 +67,7 @@ function render(s) {
   sig = null;
   if (!s) { open = false; box.replaceChildren(); look(); return; }
   pill = h('span.pill');
-  const info = h('div.info', {}, s.keyErrors.length > 0 && h('div.panel.bad', {}, `Touches prises par une autre app : ${s.keyErrors.join(', ')}`), s.overlay === 'full' && panel(s));
+  const info = h('div.info', {}, note && h('div.panel.notice', {}, note), s.keyErrors.length > 0 && h('div.panel.bad', {}, `Touches prises par une autre app : ${s.keyErrors.join(', ')}`), s.overlay === 'full' && panel(s));
   look();
   box.replaceChildren(h('div.time', { onpointerdown: drag }, cmds(s), h('b.' + s.status, { 'data-t': '' }), pill, s.kind === 'run' && s.deaths > 0 && h('span.pill.deaths', {}, `${s.deaths} ${word(s.deaths, 'mort')}`)),
     ...(info.childNodes.length ? [info] : []));
@@ -95,6 +95,10 @@ addEventListener('storage', theme);
 theme();
 setInterval(tick, 50);
 listen('session', ev => render(ev.payload));
+listen('notice', ev => {
+  note = ev.payload; if (live.s) render(live.s);
+  clearTimeout(noteTimer); noteTimer = setTimeout(() => { note = ''; if (live.s) render(live.s); }, 5000);
+});
 listen('commands', ev => {
   open = ev.payload; look();
   const m = box.querySelector('.cmds');
