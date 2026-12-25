@@ -368,14 +368,9 @@ fn game(app: State<App>, id: i64) -> Res<Value> {
 #[tauri::command]
 fn overview(app: State<App>) -> Res<Value> {
     let c = app.db.lock().unwrap();
-    let games = db::rows(&c, "SELECT g.id, g.name, g.icon,
-        (SELECT COALESCE(SUM(seconds),0) FROM playtime WHERE game_id=g.id) seconds,
-        (SELECT COUNT(*) FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=g.id) runs,
-        (SELECT COUNT(r.total_ms) FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=g.id) done,
-        (SELECT COUNT(*) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id) tries,
-        (SELECT COALESCE(SUM(a.success),0) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id) wins
-        FROM games g WHERE g.archived=0 ORDER BY seconds DESC, g.name", []).map_err(e)?;
-    Ok(json!({ "games": games, "days": db::rows(&c, db::DAYS, [None::<i64>]).map_err(e)? }))
+    let q = |sql: &str| db::rows(&c, sql, []).map_err(e);
+    let all = |sql: &str| db::rows(&c, sql, [None::<i64>]).map_err(e);
+    Ok(json!({ "games": q(db::GAMES)?, "records": q(db::RECORDS)?, "bosses": q(db::BOSSES)?, "weak": all(db::WEAK)?, "days": all(db::DAYS)? }))
 }
 
 #[derive(Deserialize)]

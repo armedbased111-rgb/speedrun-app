@@ -170,13 +170,53 @@ pub fn add_playtime(c: &Connection, game: i64, seconds: i64) -> Result<()> {
 /// « À bosser » : là où tes 10 derniers passages sont le plus loin de ton meilleur.
 pub const WEAK: &str = "
 WITH seg AS (
-  SELECT s.id, s.name, c.name AS category, rs.segment_ms AS ms,
+  SELECT s.id, s.name, c.name AS category, g.id AS game_id, g.name AS game, rs.segment_ms AS ms,
     ROW_NUMBER() OVER (PARTITION BY s.id ORDER BY rs.run_id DESC) AS n,
     MIN(rs.segment_ms) OVER (PARTITION BY s.id) AS best
   FROM run_splits rs JOIN splits s ON s.id=rs.split_id JOIN categories c ON c.id=s.category_id
-  WHERE c.game_id=?1 AND c.archived=0 AND rs.segment_ms IS NOT NULL)
-SELECT name, category, CAST(AVG(ms)-MIN(best) AS INTEGER) AS loss, MIN(best) AS best, COUNT(*) AS n
+    JOIN games g ON g.id=c.game_id
+  WHERE (?1 IS NULL OR g.id=?1) AND g.archived=0 AND c.archived=0 AND rs.segment_ms IS NOT NULL)
+SELECT name, category, game_id, game, CAST(AVG(ms)-MIN(best) AS INTEGER) AS loss, MIN(best) AS best, COUNT(*) AS n
 FROM seg WHERE n<=10 GROUP BY id HAVING COUNT(*)>=2 AND loss>0 ORDER BY loss DESC LIMIT 5";
+
+/// Accueil : le record de chaque catégorie, et celui qu'il a battu. Le plus récent d'abord.
+pub const RECORDS: &str = "
+WITH done AS (
+  SELECT r.*, ROW_NUMBER() OVER (PARTITION BY category_id ORDER BY total_ms, id) AS n FROM runs r WHERE total_ms IS NOT NULL)
+SELECT g.id AS game_id, g.name AS game, g.icon, c.id AS category_id, c.name AS category, d.total_ms AS pb, d.deaths,
+  date(d.started_at,'unixepoch','localtime') AS day,
+  (SELECT MIN(total_ms) FROM runs WHERE category_id=c.id AND id<d.id) AS before,
+  (SELECT COUNT(*) FROM runs WHERE category_id=c.id) AS runs
+FROM done d JOIN categories c ON c.id=d.category_id JOIN games g ON g.id=c.game_id
+WHERE d.n=1 AND c.archived=0 AND g.archived=0 ORDER BY d.started_at DESC, d.id DESC";
+
+/// Accueil : morts par boss, essais d'entraînement et splits de run réunis sous le même nom.
+pub const BOSSES: &str = "
+WITH ev AS (
+  SELECT t.game_id, t.name, 1 AS tries, a.success AS wins, 1-a.success AS deaths, CASE WHEN a.success THEN a.duration_ms END AS best
+    FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.archived=0
+  UNION ALL SELECT c.game_id, rs.name, 0, 0, rs.deaths, NULL
+    FROM run_splits rs JOIN runs r ON r.id=rs.run_id JOIN categories c ON c.id=r.category_id WHERE rs.deaths>0 AND c.archived=0)
+SELECT g.id AS game_id, g.name AS game, MIN(ev.name) AS name, SUM(tries) AS tries, SUM(wins) AS wins, SUM(deaths) AS deaths, MIN(best) AS best
+FROM ev JOIN games g ON g.id=ev.game_id WHERE g.archived=0
+GROUP BY g.id, lower(trim(ev.name)) ORDER BY deaths DESC, tries DESC LIMIT 10";
+
+/// Accueil : les jeux, du dernier touché au plus ancien.
+pub const GAMES: &str = "
+SELECT g.id, g.name, g.icon,
+  (SELECT COALESCE(SUM(seconds),0) FROM playtime WHERE game_id=g.id) AS seconds,
+  (SELECT COUNT(*) FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=g.id) AS runs,
+  (SELECT COUNT(r.total_ms) FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=g.id) AS done,
+  (SELECT COALESCE(SUM(r.deaths),0) FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=g.id)
+    + (SELECT COUNT(*) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id AND a.success=0) AS deaths,
+  (SELECT COUNT(*) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id) AS tries,
+  (SELECT COUNT(DISTINCT t.id) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id AND a.success=1) AS beaten,
+  MAX(g.launched_at,
+    COALESCE((SELECT MAX(r.started_at) FROM runs r JOIN categories c ON c.id=r.category_id WHERE c.game_id=g.id),0),
+    COALESCE((SELECT MAX(a.at) FROM attempts a JOIN targets t ON t.id=a.target_id WHERE t.game_id=g.id),0),
+    COALESCE((SELECT MAX(used_at) FROM saves WHERE game_id=g.id),0),
+    COALESCE((SELECT unixepoch(MAX(day)) FROM playtime WHERE game_id=g.id),0)) AS touched
+FROM games g WHERE g.archived=0 ORDER BY touched DESC, g.name";
 
 /// Une ligne par jour et par jeu. ?1 = un jeu, ou NULL pour tous.
 pub const DAYS: &str = "
@@ -239,6 +279,26 @@ mod tests {
         save_run(&mut c, None, 1, &r, 700).unwrap();
         let s = load_splits(&c, 1).unwrap();
         assert_eq!((s[0].pb, s[0].best), (None, Some(500)));
+    }
+
+    #[test]
+    fn home_page_rankings() {
+        let mut c = mem();
+        play(&mut c, 1000, 5000);
+        play(&mut c, 900, 4000);
+        play(&mut c, 900, 4500);
+        c.execute_batch("INSERT INTO targets(id,game_id,name) VALUES(1,1,' b ');
+            INSERT INTO attempts(target_id,at,success,duration_ms) VALUES(1,0,0,10),(1,0,0,10),(1,0,1,700);
+            UPDATE run_splits SET deaths=3 WHERE run_id=1 AND name='B';").unwrap();
+        let r = rows(&c, RECORDS, []).unwrap();
+        assert_eq!((r.len(), r[0]["pb"].as_i64(), r[0]["before"].as_i64(), r[0]["runs"].as_i64()), (1, Some(4000), Some(5000), Some(3)));
+        let b = rows(&c, BOSSES, []).unwrap();
+        assert_eq!((b.len(), b[0]["deaths"].as_i64(), b[0]["tries"].as_i64(), b[0]["best"].as_i64()), (1, Some(5), Some(3), Some(700)));
+        let g = rows(&c, GAMES, []).unwrap();
+        assert_eq!((g[0]["deaths"].as_i64(), g[0]["beaten"].as_i64(), g[0]["done"].as_i64()), (Some(2), Some(1), Some(3)));
+        assert_eq!(rows(&c, WEAK, [None::<i64>]).unwrap()[0]["game"].as_str(), Some("G"));
+        c.execute_batch("UPDATE games SET archived=1").unwrap();
+        assert!(rows(&c, RECORDS, []).unwrap().is_empty() && rows(&c, BOSSES, []).unwrap().is_empty());
     }
 
     #[test]

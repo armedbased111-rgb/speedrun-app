@@ -37,8 +37,8 @@ const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
 const remove = (kind, id) => sure('Retirer', async () => { await call('archive', { kind, id, archived: true }); refresh(); });
 
 // ---------- Navigation ----------
-function go(page, id = null) {
-  Object.assign(st, { page, id, detail: null, from: null, editing: false });
+function go(page, id = null, detail = null, cat = null) {
+  Object.assign(st, { page, id, cat, detail, from: null, editing: false });
   if (page !== 'game') st.focus = false;
   refresh();
 }
@@ -82,14 +82,14 @@ async function refresh() {
 function side() {
   const item = (on, fn, ...k) => h('button.item' + (on ? '.on' : ''), { onclick: fn }, ...k);
   $('side').replaceChildren(
-    item(st.page === 'all', () => go('all'), 'Tous les jeux'),
+    item(st.page === 'all', () => go('all'), 'Accueil'),
     h('div.games', {}, st.lib.games.map(g => item(st.page === 'game' && st.id === g.id, () => go('game', g.id), icon(g),
       h('span', {}, g.name), st.lib.running.includes(g.id) && h('em', {}, 'en jeu')))),
     item(st.page === 'add', () => go('add'), '+ Ajouter un jeu'),
     item(st.page === 'settings', () => go('settings'), 'Réglages'));
 }
 
-// ---------- Tous les jeux ----------
+// ---------- Accueil ----------
 const dayTable = (days, withGame) => table(
   ['Jour', ...(withGame ? ['Jeu'] : []), 'Temps de jeu', 'Runs', 'Terminées', 'Essais', 'Réussis'],
   days.map(d => [new Date(d.day + 'T12:00').toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }),
@@ -101,10 +101,33 @@ async function allView() {
   if (!o) return;
   if (!o.games.length) return h('div.start', {}, h('h1', {}, 'Ajoute ton premier jeu'),
     h('p', {}, 'Choisis son exe, ou son dossier si tu ne sais pas quel exe prendre.'), btn('Ajouter un jeu', () => go('add'), '.main'));
-  return [h('h1', {}, 'Tous les jeux'),
-    table(['Jeu', 'Temps de jeu', 'Runs', 'Terminées', 'Essais', 'Réussis'], o.games.map(g => [
-      h('button.link', { onclick: () => go('game', g.id) }, g.name), dur(g.seconds), g.runs, g.done, g.tries, pct(g.wins, g.tries)])),
-    h('h2', {}, 'Jour par jour'), dayTable(o.days, true)];
+  const sum = k => o.games.reduce((a, g) => a + g[k], 0);
+  const last = o.games[0], pb = o.records.find(r => r.game_id === last.id), w = o.weak[0], b = o.bosses[0];
+  const day = d => new Date(d + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+  /** Un classement : chaque ligne ouvre l'endroit concerné. */
+  const rank = (title, note, rows, empty) => h('div.tile.wide.rank', {}, h('div.row', {}, h('span', {}, title), h('small', {}, note)),
+    rows.length ? h('div', {}, rows) : h('p.empty', {}, empty));
+  const line = (fn, ...k) => h('button.line', { onclick: fn }, ...k);
+  const two = (a, b) => h('span.two', {}, h('b', {}, a), h('small', {}, b));
+  const launch = btn('Lancer', () => call('launch_game', { id: last.id }), '.white');
+  return h('div.mosaic.home', {},
+    tile(() => go('game', last.id), '.hero', st.lib.running.includes(last.id) ? 'En jeu' : 'Reprendre', last.name,
+      pb ? `Record ${pb.category} : ${fmt(pb.pb)}` : 'Pas encore de record', st.lib.running.includes(last.id) ? null : launch),
+    tile(() => w ? go('game', w.game_id, 'weak') : go('game', last.id), '.ink', 'À bosser en premier', w ? fmtDelta(w.loss) : '–', w ? `${w.name}, ${w.game}` : 'Après deux runs, ton point faible apparaît ici'),
+    tile(() => b ? go('game', b.game_id, b.tries ? 'train' : 'record') : go('game', last.id, 'train'), '', 'Le boss qui te tue le plus', b?.deaths ? plural(b.deaths, 'mort') : '–', b?.deaths ? `${b.name}, ${b.game}` : 'Aucune mort comptée'),
+    rank('Records', o.records.length > 1 ? 'Le plus récent en haut' : '', o.records.map(r => line(() => go('game', r.game_id, 'record', r.category_id), icon({ icon: r.icon, name: r.game }),
+      two(r.game, r.category), h('b.time-cell', {}, fmt(r.pb)), h('span', {}, r.before ? h('b.good', {}, fmtDelta(r.pb - r.before)) : 'premier temps'), h('small', {}, plural(r.runs, 'run')), h('small', {}, day(r.day)))),
+      'Termine une run dans un jeu : ton record arrive ici.'),
+    tile(null, '.small', 'Temps de jeu', dur(sum('seconds')), plural(o.games.length, 'jeu').replace('jeus', 'jeux')),
+    tile(null, '.small', 'Runs', String(sum('runs')), `${sum('done')} terminée${sum('done') > 1 ? 's' : ''}`),
+    tile(null, '.small', 'Morts', String(sum('deaths')), plural(sum('tries'), 'essai')),
+    tile(null, '.small', 'Boss battus', String(sum('beaten')), 'en entraînement'),
+    rank('Classement des boss', o.bosses.length > 1 ? 'Du plus meurtrier au moins meurtrier' : '', o.bosses.map((x, i) => line(() => go('game', x.game_id, x.tries ? 'train' : 'record'), h('i.pos', {}, String(i + 1)),
+      two(x.name, x.game), h('b.time-cell', {}, plural(x.deaths, 'mort')), h('span', {}, x.tries ? `${pct(x.wins, x.tries)} de réussite` : 'en run'), h('small', {}, x.tries ? plural(x.tries, 'essai') : ''), h('small', {}, x.best ? `meilleur ${fmt(x.best, 1)}` : ''))),
+      "Lance un entraînement ou une run, et compte tes morts avec Pavé 2 : le classement se fait tout seul."),
+    rank('Tes jeux', '', [...o.games].sort((a, b) => b.seconds - a.seconds).map((g, i) => line(() => go('game', g.id), h('i.pos', {}, String(i + 1)), h('span.two.with', {}, icon(g), h('b', {}, g.name)),
+      h('b.time-cell', {}, dur(g.seconds)), h('span', {}, plural(g.runs, 'run')), h('small', {}, plural(g.deaths, 'mort')), h('small', {}, `${g.beaten} boss battu${g.beaten > 1 ? 's' : ''}`)))),
+    h('div.span', {}, h('h2', {}, 'Jour par jour'), dayTable(o.days.slice(0, 21), true)));
 }
 
 // ---------- Ajout ----------
@@ -134,8 +157,8 @@ const catPills = g => g.categories.length > 1 && h('div.pills', {}, g.categories
 /** Une tuile entière est cliquable ; ses propres boutons restent au-dessus. */
 function tile(key, cls, title, big, sub, extra) {
   const t = h('div.tile' + cls, {}, h('div.row', {}, h('span', {}, title), extra), big != null && h('div.big', {}, big), sub && h('div.under', {}, sub));
-  t.prepend(h('button.cover', { ariaLabel: `Ouvrir : ${title}`, onclick: () => open(key, t) }));
-  if (st.from === key && cls !== '.wide') t.style.viewTransitionName = 'tile';
+  if (key) t.prepend(h('button.cover', { ariaLabel: `Ouvrir : ${title}`, onclick: () => typeof key === 'function' ? key() : open(key, t) }));
+  if (st.from && st.from === key && cls !== '.wide') t.style.viewTransitionName = 'tile';
   return t;
 }
 

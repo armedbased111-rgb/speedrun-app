@@ -136,3 +136,12 @@ select { font: inherit; color: inherit; background: var(--card); border: 1px sol
 details { background: var(--card); border-radius: 22px; padding: 14px 22px; margin-top: 18px; } summary { cursor: pointer; font-weight: 600; } details p { overflow-wrap: anywhere; } details > button { margin-top: 10px; }
 .check { display: flex; gap: 10px; align-items: center; padding: 5px 0; } .check input { width: 18px; height: 18px; accent-color: var(--royal); } .check span { flex: 1; overflow-wrap: anywhere; }
 .notice { font-weight: 500; }
+
+/* Accueil : tuiles et classements */
+.home .hero .big { font-size: clamp(40px, 6vw, 84px); line-height: 1.02; overflow-wrap: anywhere; } .home .hero { min-height: 294px; }
+.rank { gap: 6px; } .rank .empty { margin: 4px 0; } .tile.rank .line { position: relative; }
+.line { display: grid; grid-template-columns: 26px minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, .8fr) minmax(0, 1fr); gap: 14px; align-items: center; width: calc(100% + 24px); margin: 0 -12px; text-align: left; background: none; border-radius: 15px; padding: 9px 12px; font-weight: 400; }
+.line:hover { background: var(--bg); } .line:active { scale: .995; } .line > * { overflow: hidden; text-overflow: ellipsis; }
+.two small { display: block; overflow: hidden; text-overflow: ellipsis; } .two.with { display: flex; gap: 10px; align-items: center; }
+.time-cell { font-size: 18px; letter-spacing: -.03em; } .pos { font-style: normal; font-weight: 600; color: var(--soft); text-align: center; } .line:first-child .pos { color: var(--blue); }
+.span { grid-column: 1 / -1; }
