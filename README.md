@@ -1,6 +1,32 @@
 # Speedrun
 
 App locale pour s'entraîner et speedrunner : bibliothèque de jeux, splitter, entraînement par boss, progression, overlay.
+
+## Installer (Windows)
+
+1. Télécharge `Speedrun.exe` dans les [Releases](https://github.com/armedbased111-rgb/speedrun-app/releases) et mets-le où tu veux.
+2. Lance-le. L'app n'est pas signée : si Windows affiche un avertissement, « Informations complémentaires » puis « Exécuter quand même ».
+3. « + Ajouter un jeu », puis choisis l'exe ou le dossier du jeu.
+
+Tout reste sur ton PC : pas de compte, pas d'envoi de données.
+
+## Touches (modifiables dans Réglages, actives pendant une session)
+
+| Touche | Action |
+|---|---|
+| Pavé 1 | Départ, puis split |
+| Pavé 2 | Mort |
+| Pavé 3 / 4 | Annuler / sauter un split |
+| Pavé 5 | Pause |
+| Pavé 9 | Remettre à zéro |
+| Pavé + / − | Enregistrer / recharger un point (entraînement) |
+| Pavé 0 / 7 | Épingler l'overlay / détails |
+| Ctrl + Pavé 9 | Terminer la session |
+
+Pour recharger un point de sauvegarde : reviens d'abord au menu principal du jeu.
+
+## Pour développer
+
 Tauri 2 : moteur en Rust (`src/`), interface en HTML/CSS/JS sans dépendance (`ui/`).
 
 Accueil : dernier jeu, records, classement des boss, totaux, jours. Page d'un jeu : barre latérale, mosaïque (chaque tuile ouvre son détail, Échap revient), vue Focus.
