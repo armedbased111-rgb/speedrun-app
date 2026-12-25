@@ -1,0 +1,91 @@
+<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Speedrun, trois directions</title>
+<meta name="claude:search" content="Trois directions d'interface pour une app de speedrun et d'entraînement aux soulslikes, chacune avec sa fenêtre principale et son overlay en jeu. On fait avancer une run simulée, on choisit une app et un overlay, puis on copie son choix. Formes rondes, police Geist, blanc, noir et bleu roi.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#dcdce0,#1d1d21);--ink:light-dark(#0c0c0e,#f1f1f3);--soft:light-dark(#4c4c55,#b2b2bb);--bar:light-dark(#fff,#2a2a30);--blue:#1f3fe0;--red:#d4001a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Geist,'Segoe UI',sans-serif;overflow-x:clip;font-variant-numeric:tabular-nums}
+header,main{max-width:1240px;margin:auto;padding:clamp(24px,4vw,48px) max(16px,3vw) 0}main{padding-bottom:150px}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;letter-spacing:-.045em;font-weight:600;margin:0 0 12px}
+h2{font-size:28px;line-height:1.1;letter-spacing:-.035em;font-weight:600;margin:0 0 6px}
+p{margin:0;max-width:66ch}header p,section>p{color:var(--soft)}
+section{padding-bottom:64px}section>p{margin-bottom:20px}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px}@media(max-width:1020px){.pair{grid-template-columns:minmax(0,1fr)}}
+.app{container-type:inline-size;border-radius:28px;overflow:hidden;font-size:14px;color:var(--i);background:var(--g);--i:#0c0c0e;--s:#62626c}
+.app b,.ov b{font-weight:600}.app small,.ov small{font-size:13px;color:var(--s)}
+.big{font-weight:600;letter-spacing:-.05em;line-height:1}
+.row{display:flex;align-items:center;gap:12px;justify-content:space-between}
+.pill{border-radius:99px;padding:9px 16px;font-weight:500;white-space:nowrap}.pri{background:var(--blue);color:#fff}
+.up{color:var(--blue)}.dn{color:var(--red)}
+/* scène de jeu derrière l'overlay */
+.scene{border-radius:28px;overflow:hidden;position:relative;min-height:380px;padding:16px;display:flex;flex-direction:column;align-items:flex-end;gap:12px;background:#20242b}
+.scene svg{position:absolute;inset:0;width:100%;height:100%}
+.ov{position:relative;width:272px;max-width:100%;color:var(--i);font-size:14px}
+.dark{--i:#f4f4f6;--s:#a9a9b3;--up:#8ea2ff;--dn:#ff7482}.dark .up{color:var(--up)}.dark .dn{color:var(--dn)}
+/* A Flottant */
+.a{--g:#f1f1f4}.a .in{display:grid;grid-template-columns:196px minmax(0,1fr);gap:12px;padding:12px}
+.a aside,.a .c{background:#fff;border-radius:20px;padding:12px}.a .c{padding:18px 20px;margin-bottom:12px}.a .c:last-child{margin:0}
+.a aside div{padding:10px 12px;border-radius:12px}.a aside .on{background:#e9ecfd;color:var(--blue);font-weight:600}
+.a .big{font-size:60px;margin:14px 0 6px}
+.a .l{padding:9px 0;border-bottom:1px solid #ececf0}.a .l:last-child{border:0}
+.a .now{background:#e9ecfd;margin:0 -10px;padding-inline:10px;border:0;border-radius:11px;font-weight:600}
+.ova{background:#121216ed;border-radius:20px;padding:14px 16px}.ova .big{font-size:40px;margin:6px 0}.ova .r{padding:5px 9px;margin:0 -9px;border-radius:10px;font-size:13px}.ova .now{background:#4663ff4d;font-weight:600}
+/* B Mosaïque */
+.b{--g:#fff}.b .in{padding:16px}.b .top{overflow:hidden;justify-content:flex-start;margin-bottom:14px}.b .top .pill{background:#efeff2}.b .top .on{background:#0c0c0e;color:#fff}
+.grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}.grid>div{border-radius:24px;padding:18px;background:#efeff2;grid-column:span 2;display:flex;flex-direction:column;justify-content:space-between;gap:16px}
+.grid .hero{grid-column:span 4;grid-row:span 2;background:var(--blue);color:#fff;--s:#dfe4ff;min-height:270px}.hero .big{font-size:clamp(56px,14cqi,104px)}.hero .pill{background:#fff;color:var(--blue)}
+.grid .ink{background:#0c0c0e;color:#fff;--s:#b3b3bd}.grid .wide{grid-column:span 6}.grid .big{letter-spacing:-.045em}.n{font-size:36px}
+.cells{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}.cells div{border-radius:14px;background:#fff;padding:10px 12px}.cells .now{background:var(--blue);color:#fff;--s:#dfe4ff}
+.ovb{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}.ovb>div{border-radius:18px;padding:10px 15px;background:#121216ed}.ovb .t{background:var(--blue);--s:#dfe4ff;flex:1 0 100%}.ovb .big{font-size:42px;margin-top:4px}.ovb .w{background:#fff;color:#0c0c0e}.ovb .w .up{color:var(--blue)}.ovb .w .dn{color:var(--red)}
+/* C Focus */
+.c3{--g:#0d0d10}.c3 .in{padding:22px 24px 18px;min-height:480px;display:flex;flex-direction:column;justify-content:space-between;gap:26px}
+.c3 .mid{text-align:center}.c3 .big{font-size:clamp(68px,19cqi,150px);margin:10px 0 14px}
+.track{display:flex;gap:5px;text-align:left}.track div{flex:var(--w) 0 0}.track i{display:block;height:12px;border-radius:9px;background:#2d2d35;overflow:hidden;margin-bottom:8px}.track i::after{content:"";display:block;height:100%;width:var(--f,0%);border-radius:9px;background:var(--k,#5570ff)}
+.track small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.track .now small{color:#fff;font-weight:600}
+.dock{display:flex;gap:4px;background:#1d1d23;border-radius:99px;padding:5px;margin:auto;max-width:100%}.dock .on{background:#f4f4f6;color:#0c0c0e}
+.ovc{background:#121216ed;border-radius:99px;padding:9px 10px 9px 18px;width:auto}.ovc .big{font-size:25px}.ovc .pill{padding:5px 11px;background:#2d2d35;font-weight:600}.ovc2{background:#121216ed;border-radius:24px;padding:15px 18px}.ovc2 .track{margin-top:12px}.ovc2 .track i{height:8px;margin:0}
+@container(max-width:600px){.a .in{grid-template-columns:minmax(0,1fr)}.a aside{display:flex;overflow:hidden}.a aside div{white-space:nowrap}.grid>div,.grid .hero{grid-column:span 6}.grid .hero{grid-row:auto}.cells{grid-template-columns:repeat(3,minmax(0,1fr))}.dock .pill{padding:9px 11px;font-size:13px}.a .big{font-size:48px}.track small{font-size:13px}.track.names div:not(.now) small{visibility:hidden}.track.names .now small{overflow:visible}}
+/* choix */
+#bar{position:fixed;z-index:2;bottom:12px;left:50%;transform:translateX(-50%);width:min(860px,calc(100% - 24px));background:var(--bar);border-radius:28px;padding:10px 12px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;justify-content:space-between;box-shadow:0 8px 30px #0003}
+fieldset{border:0;margin:0;padding:0;display:flex;align-items:center;gap:4px}legend{float:left;padding:0 8px 0 6px;font-weight:600}
+fieldset label{cursor:pointer}fieldset input{position:absolute;opacity:0}fieldset span{display:grid;place-items:center;min-width:44px;height:44px;border-radius:99px;font-weight:600}
+input:checked+span{background:var(--blue);color:#fff}input:focus-visible+span,button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+button{font:600 16px Geist,'Segoe UI',sans-serif;min-height:44px;padding:0 18px;border:0;border-radius:99px;cursor:pointer;background:var(--ink);color:var(--bg)}#split{background:var(--blue);color:#fff}
+</style></head><body>
+<header><h1>Trois directions pour l'app</h1><p>Même run, même police Geist, même code : bleu en avance, rouge en retard. Appuie sur Split pour voir chaque interface réagir. Tu peux prendre l'app de l'une et l'overlay d'une autre. Les temps sont inventés.</p></header>
+<main>
+<section><h2>A. Flottant</h2><p>Des panneaux blancs posés sur du gris clair, tes jeux toujours à gauche. La plus proche de ce qui existe déjà, et la plus rapide pour passer d'un jeu à l'autre.</p><div class="pair"><div class="app a" id="a"></div><div class="scene dark" id="oa"></div></div></section>
+<section><h2>B. Mosaïque</h2><p>Une tuile par information, et la taille dit ce qui compte. Tu ouvres l'app et tu as tout vu sans cliquer. En jeu, l'overlay est en morceaux séparés.</p><div class="pair"><div class="app b" id="b"></div><div class="scene dark" id="ob"></div></div></section>
+<section><h2>C. Focus</h2><p>Une seule chose à l'écran : le temps. La run devient une piste qui se remplit, chaque segment a sa vraie longueur. Le reste se range dans la barre du bas. L'overlay est le plus discret des trois.</p><div class="pair"><div class="app c3 dark" id="c"></div><div class="scene dark" id="oc"></div></div></section>
+</main>
+<div id="bar"><fieldset id="fa"><legend>App</legend></fieldset><fieldset id="fo"><legend>Overlay</legend></fieldset><button id="split" type="button">Split</button><button id="copy" type="button">Copier mon choix</button></div>
+<script>{
+const $=i=>document.getElementById(i);
+const N=['Gascoigne','Amelia','Rom','Micolash','Mergo','Gehrman'],PB=[372,820,1195,1508,1771,1967],RUN=[368.6,828.1,1201.4,1499.2,1766.5,1961.3];
+let done=3,base=1437,t0=performance.now();
+const f=(s,d=1)=>{const m=Math.floor(s/60),r=s-m*60;return m+':'+(r<10?'0':'')+(d?(Math.floor(r*10)/10).toFixed(1).replace('.',','):Math.floor(r))};
+const over=()=>done>=N.length,now=()=>over()?RUN[5]:base+(performance.now()-t0)/1000;
+const dv=i=>RUN[i]-PB[i],dl=i=>{const d=dv(i);return `<b class="${d<0?'up':'dn'}">${d<0?'−':'+'}${Math.abs(d).toFixed(1).replace('.',',')}</b>`};
+const last=()=>dl(done-1),cur=()=>over()?'Run terminée':N[done],T=(d=1)=>`<span data-t="${d}"></span>`;
+const seg=i=>PB[i]-(PB[i-1]||0);
+const track=names=>`<div class="track ${names?'names':''}">${N.map((n,i)=>`<div class="${i===done?'now':''}" style="--w:${seg(i)}"><i ${i===done?'data-f':''} style="--f:${i<done?100:0}%;--k:${i<done&&dv(i)>0?'#ff5a6b':'#5570ff'}"></i>${names?`<small>${n}</small>`:''}</div>`).join('')}</div>`;
+const scene='<svg viewBox="0 0 340 400" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><rect width="340" height="400" fill="#39414d"/><circle cx="92" cy="150" r="46" fill="#d9d4c4"/><path d="M0 260V170l18-10V96l8-26 8 26v70l30 18v-64l7-22 7 22v80l40 10v-50l12-30 12 30v66l60-14v-90l9-34 9 34v84l50 12v-60l10-30 10 30v90l60-10v160H0z" fill="#262d37"/><path d="M0 400V300q90-34 180-14t160-20v134z" fill="#12161c"/><path d="M96 330q-4-34 8-44l-2-10 9-9 9 8-1 11q13 10 10 44l8 26H88z" fill="#07090c"/><path d="m128 296 34-50 4 3-31 52z" fill="#8b95a3"/></svg>';
+function draw(){
+ const L=(x,i)=>`<div class="row ${x} ${i===done?'now':''}"><span>${N[i]}</span><span>${i<done?dl(i)+' &nbsp;'+f(RUN[i]):f(PB[i])}</span></div>`,rows=x=>N.map((_,i)=>L(x,i)).join('');
+ $('a').innerHTML=`<div class="in"><aside><div>Tous les jeux</div><div class="on">Bloodborne</div><div>Wukong</div><div>Phantom Blade</div><div>+ Ajouter</div></aside><div><div class="c"><div class="row"><b>Bloodborne, any%</b><span class="pill pri">Démarrer</span></div><div class="big">32:47,0</div><small>Record. 24 runs, 9 terminées</small></div><div class="c"><b>Run en cours</b>${rows('l')}</div><div class="c row"><span><b>À bosser : Amelia</b><br><small>11,5 s perdues en moyenne</small></span><span class="pill" style="background:#ebebef">S'entraîner</span></div></div></div>`;
+ $('oa').innerHTML=scene+`<div class="ov ova"><div class="row"><b>${cur()}</b></div><div class="row"><span class="big">${T()}</span>${last()}</div>${rows('r')}</div>`;
+ $('b').innerHTML=`<div class="in"><div class="row top"><span class="pill on">Bloodborne</span><span class="pill">Wukong</span><span class="pill">Phantom Blade</span><span class="pill">+</span></div><div class="grid"><div class="hero"><div class="row"><b>Record any%</b><span class="pill">Démarrer</span></div><div><div class="big">32:47</div><br><small>24 runs, 9 terminées</small></div></div><div class="ink"><small>À bosser</small><div><div class="big n">+11,5 s</div><br><b>Amelia</b></div></div><div><small>Réussite sur Amelia</small><div><div class="big n">41 %</div><br><b>14 sur 34 essais</b></div></div><div class="wide"><div class="row"><b>${over()?'Run terminée':'Run en cours'}</b><b>${T()}</b></div><div class="cells">${N.map((n,i)=>`<div class="${i===done?'now':''}"><small>${n}</small><br>${i<done?dl(i):`<b>${f(PB[i],0)}</b>`}</div>`).join('')}</div></div></div></div>`;
+ $('ob').innerHTML=scene+`<div class="ov ovb"><div class="t"><small>${cur()}</small><div class="big">${T()}</div></div><div class="w">${last()}</div><div><small>Record</small> <b>32:47</b></div><div><small>Morts</small> <b>3</b></div></div>`;
+ $('c').innerHTML=`<div class="in"><div class="row"><b>Bloodborne</b><small>Record 32:47</small></div><div class="mid"><b>${cur()}</b><div class="big">${T()}</div><span class="pill" style="background:#22222a">${last()} &nbsp;sur ${N[done-1]}</span></div>${track(1)}<div class="dock"><span class="pill on">Run</span><span class="pill">Entraînement</span><span class="pill">Progression</span><span class="pill">Jeux</span></div></div>`;
+ $('oc').innerHTML=scene+`<div class="ov ovc row"><span class="big">${T()}</span><span class="pill">${last()}</span></div><div class="ov ovc2"><div class="row"><b>${cur()}</b><small>${over()?'':'record '+f(PB[done],0)}</small></div>${track(0)}</div>`;
+ tick()}
+function tick(){const t=now();for(const e of document.querySelectorAll('[data-t]'))e.textContent=f(t);
+ for(const e of document.querySelectorAll('[data-f]')){const p=done?RUN[done-1]:0;e.style.setProperty('--f',Math.min(100,(t-p)/(PB[done]-p)*100)+'%')}}
+$('split').onclick=()=>{if(over()){done=3;base=1437}else{base=RUN[done];done++}t0=performance.now();$('split').textContent=over()?'Rejouer':'Split';draw()};
+for(const[i,k]of[['fa','app'],['fo','ov']])$(i).insertAdjacentHTML('beforeend',['A','B','C'].map(x=>`<label><input type="radio" id="${k}${x}" name="${k}" value="${x}" ${x==='A'?'checked':''}><span>${x}</span></label>`).join(''));
+const val=k=>document.querySelector(`[name=${k}]:checked`).value;
+$('copy').onclick=async()=>{const s=`Je prends l'app ${val('app')} avec l'overlay ${val('ov')}`;let m='Copié';try{await navigator.clipboard.writeText(s)}catch{m=s}$('copy').textContent=m;setTimeout(()=>$('copy').textContent='Copier mon choix',2500)};
+draw();setInterval(tick,100);
+}</script></body></html>
